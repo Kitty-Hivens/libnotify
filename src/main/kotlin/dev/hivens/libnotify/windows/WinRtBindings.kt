@@ -1,5 +1,7 @@
 package dev.hivens.libnotify.windows
 
+import dev.hivens.libnotify.UpcallTarget
+import dev.hivens.libnotify.functionDescriptor
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
@@ -8,8 +10,6 @@ import java.lang.foreign.MemorySegment
 import java.lang.foreign.SymbolLookup
 import java.lang.foreign.ValueLayout
 import java.lang.invoke.MethodHandle
-import java.lang.invoke.MethodHandles
-import java.lang.invoke.MethodType
 
 /**
  * Panama bindings to the Windows Runtime activation surface in `combase.dll`,
@@ -104,13 +104,19 @@ internal class WinRtBindings private constructor(
         return vtable.reinterpret((index + 1) * 8L).getAtIndex(ValueLayout.ADDRESS, index.toLong())
     }
 
-    /** Build a downcall handle for a vtable method's exact ABI. */
-    fun downcall(fn: MemorySegment, descriptor: FunctionDescriptor): MethodHandle = linker.downcallHandle(fn, descriptor)
+    /**
+     * Build a downcall handle for a vtable method's exact ABI. The shape must be
+     * one of [VTABLE_DESCRIPTORS]: a native image links no other, so a call site
+     * that invented its own would work on the JVM and fail in a consumer's image.
+     */
+    fun downcall(fn: MemorySegment, descriptor: FunctionDescriptor): MethodHandle {
+        require(descriptor in VTABLE_DESCRIPTORS) { "undeclared vtable call shape $descriptor, add it to VTABLE_DESCRIPTORS" }
+        return linker.downcallHandle(fn, descriptor)
+    }
 
     /** `IUnknown::QueryInterface`. Returns the requested interface pointer or null on E_NOINTERFACE. */
     fun queryInterface(iface: MemorySegment, iid: String, scratch: Arena): MemorySegment? {
-        val h = downcall(vtableFn(iface, 0),
-            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS))
+        val h = downcall(vtableFn(iface, IDX_QUERY_INTERFACE), COM_TWO_ARGS)
         val out = scratch.allocate(ValueLayout.ADDRESS)
         val hr = h.invokeExact(iface, guid(iid), out) as Int
         if (hr < 0) return null
@@ -122,8 +128,7 @@ internal class WinRtBindings private constructor(
     fun release(iface: MemorySegment) {
         if (iface.address() == 0L) return
         runCatching {
-            downcall(vtableFn(iface, 2), FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS))
-                .invokeExact(iface) as Int
+            downcall(vtableFn(iface, IDX_RELEASE), COM_NO_ARGS).invokeExact(iface) as Int
         }
     }
 
@@ -145,33 +150,11 @@ internal class WinRtBindings private constructor(
         return obj
     }
 
-    // Shared lenient IUnknown stubs, built once over the long-lived arena.
-    private val qiStub: MemorySegment
-    private val addRefStub: MemorySegment
-    private val releaseStub: MemorySegment
-
-    init {
-        val lookup = MethodHandles.lookup()
-        qiStub = linker.upcallStub(
-            lookup.findStatic(WinRtBindings::class.java, "qiEntry",
-                MethodType.methodType(Int::class.javaPrimitiveType!!,
-                    MemorySegment::class.java, MemorySegment::class.java, MemorySegment::class.java)),
-            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
-            arena,
-        )
-        addRefStub = linker.upcallStub(
-            lookup.findStatic(WinRtBindings::class.java, "refEntry",
-                MethodType.methodType(Int::class.javaPrimitiveType!!, MemorySegment::class.java)),
-            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS),
-            arena,
-        )
-        releaseStub = linker.upcallStub(
-            lookup.findStatic(WinRtBindings::class.java, "refEntry",
-                MethodType.methodType(Int::class.javaPrimitiveType!!, MemorySegment::class.java)),
-            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS),
-            arena,
-        )
-    }
+    // Shared lenient IUnknown stubs, built once over the long-lived arena. AddRef
+    // and Release are the same method behind two slots.
+    private val qiStub: MemorySegment = QUERY_INTERFACE_TARGET.stub(arena)
+    private val addRefStub: MemorySegment = REF_TARGET.stub(arena)
+    private val releaseStub: MemorySegment = REF_TARGET.stub(arena)
 
     companion object {
         // ── COM identity ──────────────────────────────────────────────────────
@@ -198,6 +181,7 @@ internal class WinRtBindings private constructor(
 
         // ── vtable indices (after the 6 IInspectable slots) ────────────────────
         const val IDX_QUERY_INTERFACE = 0
+        const val IDX_RELEASE = 2
         const val IDX_CREATE_TOAST_NOTIFIER_WITH_ID = 7
         const val IDX_SHOW = 6
         const val IDX_HIDE = 7
@@ -218,6 +202,39 @@ internal class WinRtBindings private constructor(
         const val DISMISS_APPLICATION_HIDDEN = 1
         const val DISMISS_TIMED_OUT = 2
 
+        // ── Call shapes ────────────────────────────────────────────────────────
+        //
+        // Every WinRT call this backend makes is one of three `HRESULT
+        // method(this, ...)` shapes. They are declared here rather than at the
+        // call sites because a native image links only the foreign calls
+        // registered at build time, and the shipped metadata is generated from
+        // these lists (see NativeImageMetadataTest).
+
+        /** `HRESULT method(this)`: Release, AddRef. */
+        val COM_NO_ARGS: FunctionDescriptor =
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS)
+
+        /** `HRESULT method(this, arg)`: Show, Hide, LoadXml, put_Tag, and the out-param getters. */
+        val COM_ONE_ARG: FunctionDescriptor =
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS)
+
+        /**
+         * `HRESULT method(this, arg, out)`: QueryInterface, the factory calls,
+         * add_Activated / add_Dismissed, and `ITypedEventHandler::Invoke(this,
+         * sender, args)` in the other direction.
+         */
+        val COM_TWO_ARGS: FunctionDescriptor =
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS)
+
+        /** The only vtable shapes [downcall] accepts. */
+        val VTABLE_DESCRIPTORS: List<FunctionDescriptor> = listOf(COM_NO_ARGS, COM_ONE_ARG, COM_TWO_ARGS)
+
+        /** The lenient `IUnknown::QueryInterface` of the synthesised event handlers. */
+        val QUERY_INTERFACE_TARGET: UpcallTarget = UpcallTarget(WinRtBindings::class.java, "qiEntry", COM_TWO_ARGS)
+
+        /** `AddRef` and `Release` of the same handlers: one method, two vtable slots. */
+        val REF_TARGET: UpcallTarget = UpcallTarget(WinRtBindings::class.java, "refEntry", COM_NO_ARGS)
+
         private val LOAD_SET: List<Triple<String, MemoryLayout?, List<MemoryLayout>>> = listOf(
             Triple("RoInitialize", ValueLayout.JAVA_INT, listOf(ValueLayout.JAVA_INT)),
             Triple("RoUninitialize", null, emptyList()),
@@ -233,6 +250,16 @@ internal class WinRtBindings private constructor(
         )
 
         /**
+         * The shape of every downcall this binding makes: the combase entry
+         * points above, plus the vtable shapes the call sites bind through
+         * [downcall]. A native image only links the foreign calls registered at
+         * build time, so the metadata shipped in the jar is generated from this
+         * (see NativeImageMetadataTest).
+         */
+        val DOWNCALL_DESCRIPTORS: List<FunctionDescriptor> =
+            LOAD_SET.map { (_, ret, args) -> functionDescriptor(ret, args) } + VTABLE_DESCRIPTORS
+
+        /**
          * Load `combase.dll` and bind the WinRT activation entry points. Returns
          * null off Windows or when a symbol is missing -- the notifier degrades
          * to "no notifications", same null-as-degrade path as the other backends.
@@ -246,11 +273,7 @@ internal class WinRtBindings private constructor(
             val linker = Linker.nativeLinker()
             val handles = HashMap<String, MethodHandle>(LOAD_SET.size * 2)
             for ((name, ret, args) in LOAD_SET) {
-                val descriptor = if (ret == null) {
-                    FunctionDescriptor.ofVoid(*args.toTypedArray())
-                } else {
-                    FunctionDescriptor.of(ret, *args.toTypedArray())
-                }
+                val descriptor = functionDescriptor(ret, args)
                 val symbol = lookup.find(name).orElse(null) ?: run {
                     arena.close()
                     return null

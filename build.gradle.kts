@@ -16,6 +16,8 @@ plugins {
     `signing`
 }
 
+val osName = System.getProperty("os.name").lowercase()
+
 // SmokeMain lives in the TEST source set (src/test) so it stays OUT of the
 // published library jar yet keeps `internal` access to the backends -- it
 // reaches ObjcBindings, which only the test compilation is a friend of. The
@@ -33,7 +35,7 @@ tasks.register<JavaExec>("runSmoke") {
     // thread is a worker thread AppKit never pumps, so notifications are
     // enqueued but never delivered and the activation delegate never
     // fires. The flag makes JVM main == OS thread 0 == Cocoa main thread.
-    if (System.getProperty("os.name").lowercase().contains("mac")) {
+    if (osName.contains("mac")) {
         jvmArgs("-XstartOnFirstThread")
     }
     // Show INFO-level logs so the smoke harness surfaces backend
@@ -120,7 +122,7 @@ tasks.withType<JavaCompile>().configureEach {
 //     A count cannot guard that, the bus-free knownGap tests always run there,
 //     so the smoke test is required by name.
 // Raise a limit deliberately with -PmaxSkippedTests when a gap is real.
-val hostIsLinux = System.getProperty("os.name").lowercase().contains("linux")
+val hostIsLinux = osName.contains("linux")
 val onCi = providers.environmentVariable("CI").orNull == "true"
 tasks.withType<Test>().configureEach {
     val integration = name == "integrationTest"
@@ -234,6 +236,109 @@ testing {
 
 tasks.named("check") {
     dependsOn(testing.suites.named("integrationTest"))
+}
+
+// ── GraalVM native image ─────────────────────────────────────────────────────
+//
+// The jar ships its own reachability metadata, generated from the code by
+// NativeImageMetadataTest. These tasks are what proves it: the platform's check
+// program, built as a native image against the library jar and that metadata,
+// then run. A foreign call shape or an upcall target added without updating the
+// metadata fails here instead of in a consumer's native build.
+//
+// Needs GraalVM: GRAALVM_HOME, or a GraalVM JAVA_HOME. Not part of `check`,
+// since an image takes a few minutes to build.
+val nativeCheckMain = when {
+    hostIsLinux -> "dev.hivens.libnotify.it.linux.LinuxNativeCheckKt"
+    // Windows and macOS take the same steps through the same public API.
+    osName.contains("windows") || osName.contains("mac") -> "dev.hivens.libnotify.it.platform.PlatformNativeCheckKt"
+    else -> null
+}
+val graalHome = providers.environmentVariable("GRAALVM_HOME").orElse(providers.environmentVariable("JAVA_HOME"))
+val nativeCheckImage = layout.buildDirectory.file(
+    if (osName.contains("windows")) "native-check/libnotify-check.exe" else "native-check/libnotify-check",
+)
+val integrationTestSources = sourceSets.named("integrationTest")
+
+// What the check programs run on. The test frameworks are deliberately out:
+// their jars carry native-image metadata of their own, which would cover for a
+// gap in the library's.
+val nativeCheckRuntime: Configuration = configurations.create("nativeCheckRuntime") {
+    extendsFrom(configurations.runtimeClasspath.get())
+}
+
+dependencies {
+    nativeCheckRuntime(libs.slf4j.simple)
+}
+
+val nativeCheckBuild = tasks.register<Exec>("nativeCheckBuild") {
+    group = "verification"
+    description = "Build this platform's check program as a GraalVM native image."
+    dependsOn(tasks.named("integrationTestClasses"))
+    // Locals, not script-level vals: the configuration cache cannot carry
+    // references to the build script object into a task action.
+    val classpath = files(tasks.jar, integrationTestSources.map { it.output }, nativeCheckRuntime)
+    val image = nativeCheckImage
+    val home = graalHome
+    val main = nativeCheckMain
+    val windows = osName.contains("windows")
+    inputs.files(classpath)
+    inputs.property("graalvmHome", home.orElse(""))
+    // The whole directory: the build writes libawt and its companions next to
+    // the executable, and a missing one has to trigger a rebuild.
+    outputs.dir(layout.buildDirectory.dir("native-check"))
+    onlyIf("a check program for this OS") { main != null }
+    doFirst {
+        val homeDir = home.orNull
+            ?: throw GradleException("neither GRAALVM_HOME nor JAVA_HOME is set, point GRAALVM_HOME at a GraalVM")
+        val nativeImage = File(homeDir, if (windows) "bin/native-image.cmd" else "bin/native-image")
+        check(nativeImage.exists()) { "no native-image at $nativeImage, set GRAALVM_HOME to a GraalVM" }
+        (this as Exec).commandLine(
+            nativeImage.absolutePath,
+            "--enable-native-access=ALL-UNNAMED",
+            "-cp", classpath.asPath,
+            "-o", image.get().asFile.absolutePath.removeSuffix(".exe"),
+            checkNotNull(main),
+        )
+    }
+}
+
+tasks.register<Exec>("nativeCheck") {
+    group = "verification"
+    description = "Run this platform's check program as a GraalVM native image."
+    dependsOn(nativeCheckBuild)
+    val main = nativeCheckMain
+    onlyIf("a check program for this OS") { main != null }
+    val image = nativeCheckImage
+    val linux = hostIsLinux
+    doFirst {
+        (this as Exec).commandLine(image.get().asFile.absolutePath)
+        // An address of the shape TestBus insists on, so a check run by hand
+        // cannot post to the desktop's session bus. The program starts the
+        // daemon on it itself.
+        if (linux) environment("DBUS_SESSION_BUS_ADDRESS", "unix:abstract=libnotify-it-${UUID.randomUUID()}")
+    }
+}
+
+// The same check program on the JVM under the GraalVM tracing agent, writing
+// what it observed to build/native-agent. The JDK entries for AWT and ImageIO
+// differ per platform, and this is how they are recorded on each one. CI
+// uploads the output. Run with a GraalVM as the Gradle JVM.
+tasks.register<JavaExec>("nativeAgentRun") {
+    group = "verification"
+    description = "Run this platform's check program on the JVM under the native-image agent."
+    val main = nativeCheckMain
+    onlyIf("a check program for this OS") { main != null }
+    classpath = files(integrationTestSources.map { it.runtimeClasspath })
+    mainClass.set(main ?: "none")
+    val output = layout.buildDirectory.dir("native-agent").get().asFile.absolutePath
+    jvmArgs("--enable-native-access=ALL-UNNAMED", "-agentlib:native-image-agent=config-output-dir=$output")
+    val linux = hostIsLinux
+    doFirst {
+        if (linux) {
+            (this as JavaExec).environment("DBUS_SESSION_BUS_ADDRESS", "unix:abstract=libnotify-it-${UUID.randomUUID()}")
+        }
+    }
 }
 
 tasks.withType<Jar>().configureEach {

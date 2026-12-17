@@ -54,6 +54,23 @@ specifically) to permit the native calls.
 </details>
 
 <details>
+  <summary>GraalVM native image</summary>
+
+The jar ships its reachability metadata in
+`META-INF/native-image/dev.hivens/libnotify/`, which `native-image` picks up by
+itself: no flags, no hand-written configuration. Pass
+`--enable-native-access=ALL-UNNAMED` to `native-image` as well. Icon decoding on
+Linux goes through AWT and ImageIO, so a native image that posts icons pulls in
+`java.desktop` and the JDK libraries beside it.
+
+CI builds a check program as a native image against the jar and its metadata and
+runs it on Linux, Windows and macOS on every change, using GraalVM for JDK 25.
+The metadata itself is generated from the code and compared with the committed
+file on every build, so a binding change cannot quietly leave a native consumer
+behind.
+</details>
+
+<details>
   <summary>Use</summary>
 
 ```kotlin

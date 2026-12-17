@@ -3,6 +3,32 @@
 All notable changes to libnotify will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+- GraalVM native-image metadata in the jar, under
+  `META-INF/native-image/dev.hivens/libnotify/reachability-metadata.json`: every
+  foreign call shape the three backends bind, the upcall targets the Windows
+  event handlers and the macOS delegate are called back through, and the AWT and
+  ImageIO entries the Linux backend's icon decoding needs. `native-image` picks
+  it up from the jar, so a native consumer needs no configuration of its own.
+  The jar's `native-image.properties` enables `SharedArenaSupport`, without
+  which a native image cannot close the shared arena a backend holds its library
+  lookup and downcall handles in.
+- A check program per platform, built as a native image against the jar and that
+  metadata and run (`./gradlew nativeCheck`), which is what a consumer's native
+  build sees. On Linux it drives the backend against the integration suite's fake
+  notification server, including icon decoding, scaling and the incoming signals;
+  on Windows and macOS it posts, replaces and cancels for real. CI runs it on all
+  three, and records the same program under the tracing agent beside it.
+
+### Changed
+- The Windows backend declares its WinRT call shapes in `WinRtBindings` instead
+  of building one at each call site, and every upcall stub on both platforms that
+  has one is built through a single registry. The generated metadata comes from
+  those declarations, and tests fail the build when a binding is added outside
+  them, so the shipped file cannot drift from the code.
+
 ## [0.2.0]
 
 ### Fixed

@@ -13,13 +13,11 @@ import dev.hivens.libnotify.Notifier
 import dev.hivens.libnotify.NotifierCapabilities
 import dev.hivens.libnotify.NotifierConfig
 import dev.hivens.libnotify.Subscription
+import dev.hivens.libnotify.UpcallTarget
 import org.slf4j.LoggerFactory
 import java.lang.foreign.Arena
-import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
-import java.lang.invoke.MethodHandles
-import java.lang.invoke.MethodType
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
@@ -169,7 +167,7 @@ internal class ToastNotifier private constructor(
                 val out = call.allocate(ValueLayout.ADDRESS)
                 val hr = bindings.downcall(
                     bindings.vtableFn(statics, WinRtBindings.IDX_CREATE_TOAST_NOTIFIER_WITH_ID),
-                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+                    WinRtBindings.COM_TWO_ARGS,
                 ).invokeExact(statics, aumidH, out) as Int
                 bindings.deleteHString(aumidH)
                 if (hr < 0) { log.warn("CreateToastNotifierWithId failed: 0x{}", Integer.toHexString(hr)); return false }
@@ -229,7 +227,7 @@ internal class ToastNotifier private constructor(
                 OWNER[identity] = this
                 val showFn = bindings.downcall(
                     bindings.vtableFn(notifier, WinRtBindings.IDX_SHOW),
-                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+                    WinRtBindings.COM_ONE_ARG,
                 )
                 val hr = showFn.invokeExact(notifier, toast) as Int
                 if (hr < 0) {
@@ -254,7 +252,7 @@ internal class ToastNotifier private constructor(
         val entry = deliveredToasts[handle.id] ?: return false
         val hr = bindings.downcall(
             bindings.vtableFn(notifier, WinRtBindings.IDX_HIDE),
-            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+            WinRtBindings.COM_ONE_ARG,
         ).invokeExact(notifier, entry.toast) as Int
         // Untracked either way: on success the Dismissed callback that Hide sets
         // off then finds nothing, and the event fired below is the only one.
@@ -286,7 +284,7 @@ internal class ToastNotifier private constructor(
                 val xmlH = bindings.createHString(call, xml)
                 val loadHr = bindings.downcall(
                     bindings.vtableFn(docIo, WinRtBindings.IDX_LOAD_XML),
-                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+                    WinRtBindings.COM_ONE_ARG,
                 ).invokeExact(docIo, xmlH) as Int
                 bindings.deleteHString(xmlH)
                 if (loadHr < 0) return null
@@ -304,7 +302,7 @@ internal class ToastNotifier private constructor(
         val out = call.allocate(ValueLayout.ADDRESS)
         val hr = bindings.downcall(
             bindings.vtableFn(factory, WinRtBindings.IDX_CREATE_TOAST_NOTIFICATION),
-            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+            WinRtBindings.COM_TWO_ARGS,
         ).invokeExact(factory, xmlDoc, out) as Int
         if (hr < 0) return null
         val toast = out.get(ValueLayout.ADDRESS, 0)
@@ -320,7 +318,7 @@ internal class ToastNotifier private constructor(
             val tagH = bindings.createHString(call, publicId)
             val hr = bindings.downcall(
                 bindings.vtableFn(t2, WinRtBindings.IDX_PUT_TAG),
-                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+                WinRtBindings.COM_ONE_ARG,
             ).invokeExact(t2, tagH) as Int
             bindings.deleteHString(tagH)
             if (hr < 0) log.warn("put_Tag failed (tag '{}' may exceed the 64-char limit): 0x{}", publicId, Integer.toHexString(hr))
@@ -336,13 +334,13 @@ internal class ToastNotifier private constructor(
         runCatching {
             bindings.downcall(
                 bindings.vtableFn(toast, WinRtBindings.IDX_ADD_ACTIVATED),
-                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+                WinRtBindings.COM_TWO_ARGS,
             ).invokeExact(toast, activatedHandler, token) as Int
         }.onFailure { log.warn("add_Activated failed: {}", it.message) }
         runCatching {
             bindings.downcall(
                 bindings.vtableFn(toast, WinRtBindings.IDX_ADD_DISMISSED),
-                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+                WinRtBindings.COM_TWO_ARGS,
             ).invokeExact(toast, dismissedHandler, token) as Int
         }.onFailure { log.warn("add_Dismissed failed: {}", it.message) }
     }
@@ -437,23 +435,19 @@ internal class ToastNotifier private constructor(
             else -> DismissReason.UNKNOWN
         }
 
+        /** `ITypedEventHandler::Invoke` for an activated toast. */
+        val ACTIVATED_TARGET: UpcallTarget =
+            UpcallTarget(ToastNotifier::class.java, "activatedInvokeEntry", WinRtBindings.COM_TWO_ARGS)
+
+        /** `ITypedEventHandler::Invoke` for a dismissed one. */
+        val DISMISSED_TARGET: UpcallTarget =
+            UpcallTarget(ToastNotifier::class.java, "dismissedInvokeEntry", WinRtBindings.COM_TWO_ARGS)
+
         @Synchronized
         private fun ensureHandlers(bindings: WinRtBindings) {
             if (activatedHandler.address() != 0L) return
-            val lookup = MethodHandles.lookup()
-            val invokeType = MethodType.methodType(
-                Int::class.javaPrimitiveType!!,
-                MemorySegment::class.java, MemorySegment::class.java, MemorySegment::class.java,
-            )
-            val invokeDesc = FunctionDescriptor.of(
-                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-            )
-            val actStub = bindings.linker.upcallStub(
-                lookup.findStatic(ToastNotifier::class.java, "activatedInvokeEntry", invokeType), invokeDesc, bindings.arena)
-            val disStub = bindings.linker.upcallStub(
-                lookup.findStatic(ToastNotifier::class.java, "dismissedInvokeEntry", invokeType), invokeDesc, bindings.arena)
-            activatedHandler = bindings.makeEventHandler(actStub)
-            dismissedHandler = bindings.makeEventHandler(disStub)
+            activatedHandler = bindings.makeEventHandler(ACTIVATED_TARGET.stub(bindings.arena))
+            dismissedHandler = bindings.makeEventHandler(DISMISSED_TARGET.stub(bindings.arena))
         }
 
         /**
@@ -509,10 +503,7 @@ internal class ToastNotifier private constructor(
             val face = b.queryInterface(obj, iid, call) ?: return null
             try {
                 val out = call.allocate(ValueLayout.ADDRESS)
-                val hr = b.downcall(
-                    b.vtableFn(face, index),
-                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
-                ).invokeExact(face, out) as Int
+                val hr = b.downcall(b.vtableFn(face, index), WinRtBindings.COM_ONE_ARG).invokeExact(face, out) as Int
                 if (hr < 0) return null
                 val h = out.get(ValueLayout.ADDRESS, 0)
                 val s = b.readHString(call, h)
@@ -530,7 +521,7 @@ internal class ToastNotifier private constructor(
                 val out = call.allocate(ValueLayout.JAVA_INT)
                 val hr = b.downcall(
                     b.vtableFn(face, WinRtBindings.IDX_GET_REASON),
-                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+                    WinRtBindings.COM_ONE_ARG,
                 ).invokeExact(face, out) as Int
                 return if (hr < 0) -1 else out.get(ValueLayout.JAVA_INT, 0)
             } finally {

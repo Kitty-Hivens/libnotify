@@ -12,14 +12,12 @@ import dev.hivens.libnotify.Notifier
 import dev.hivens.libnotify.NotifierCapabilities
 import dev.hivens.libnotify.NotifierConfig
 import dev.hivens.libnotify.Subscription
+import dev.hivens.libnotify.UpcallTarget
 import org.slf4j.LoggerFactory
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
-import java.lang.foreign.Linker
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
-import java.lang.invoke.MethodHandles
-import java.lang.invoke.MethodType
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -316,6 +314,26 @@ internal class NsUserNotificationNotifier private constructor(
 
 
         /**
+         * The two `NSUserNotificationCenterDelegate` methods, as ObjC calls
+         * them: `(id self, SEL _cmd, id center, id notification)`, returning
+         * void and BOOL (a signed char, hence JAVA_BOOLEAN) respectively.
+         */
+        val DID_ACTIVATE_TARGET: UpcallTarget = UpcallTarget(
+            NsUserNotificationNotifier::class.java, "didActivateEntry",
+            FunctionDescriptor.ofVoid(
+                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+            ),
+        )
+
+        val SHOULD_PRESENT_TARGET: UpcallTarget = UpcallTarget(
+            NsUserNotificationNotifier::class.java, "shouldPresentEntry",
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_BOOLEAN,
+                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+            ),
+        )
+
+        /**
          * `-userNotificationCenter:didActivateNotification:` IMP. ObjC calls it
          * as `void f(id self, SEL _cmd, id center, id notification)`. Routes the
          * activation to whichever live notifier owns the notification.
@@ -468,40 +486,8 @@ internal class NsUserNotificationNotifier private constructor(
             if (delegateInstance.address() != 0L) return
 
             val arena = Arena.ofShared()
-            val linker = Linker.nativeLinker()
-
-            val didActivateHandle = MethodHandles.lookup().findStatic(
-                NsUserNotificationNotifier::class.java, "didActivateEntry",
-                MethodType.methodType(
-                    Void.TYPE,
-                    MemorySegment::class.java, MemorySegment::class.java,
-                    MemorySegment::class.java, MemorySegment::class.java,
-                ),
-            )
-            val didActivateStub = linker.upcallStub(
-                didActivateHandle,
-                FunctionDescriptor.ofVoid(
-                    ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                ),
-                arena,
-            )
-
-            val shouldPresentHandle = MethodHandles.lookup().findStatic(
-                NsUserNotificationNotifier::class.java, "shouldPresentEntry",
-                MethodType.methodType(
-                    Boolean::class.javaPrimitiveType!!,
-                    MemorySegment::class.java, MemorySegment::class.java,
-                    MemorySegment::class.java, MemorySegment::class.java,
-                ),
-            )
-            val shouldPresentStub = linker.upcallStub(
-                shouldPresentHandle,
-                FunctionDescriptor.of(
-                    ValueLayout.JAVA_BOOLEAN,
-                    ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                ),
-                arena,
-            )
+            val didActivateStub = DID_ACTIVATE_TARGET.stub(arena)
+            val shouldPresentStub = SHOULD_PRESENT_TARGET.stub(arena)
 
             val nsObjectCls = bindings.cls("NSObject")
             val className = "LibnotifyNSUNDelegate_${ProcessHandle.current().pid()}"
