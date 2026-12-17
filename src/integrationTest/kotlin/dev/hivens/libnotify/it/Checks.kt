@@ -3,9 +3,12 @@ package dev.hivens.libnotify.it
 import dev.hivens.libnotify.NotificationEvent
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.BlockingQueue
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.zip.CRC32
+import java.util.zip.Deflater
 import javax.imageio.ImageIO
 import kotlin.system.exitProcess
 
@@ -92,26 +95,91 @@ internal fun expectEventually(events: BlockingQueue<NotificationEvent>, expected
 
 internal fun eventQueue(): BlockingQueue<NotificationEvent> = LinkedBlockingQueue()
 
-/** PNG bytes of a [side] by [side] image, two colours so a flipped decode shows. */
-internal fun checkPng(side: Int): ByteArray = encoded(side, "PNG", BufferedImage.TYPE_INT_ARGB)
+/**
+ * PNG bytes of a [side] by [side] image, two colours so a flipped decode shows.
+ *
+ * Written byte by byte rather than through ImageIO, which would be the obvious
+ * way: encoding one pulls AWT into the image, and AWT's JNI initialisation is
+ * platform-specific metadata that has nothing to do with the library. Windows
+ * passes icon bytes to the shell as a file and macOS decodes them through
+ * AppKit, so a check on either must not need AWT to produce a fixture.
+ */
+internal fun checkPng(side: Int): ByteArray {
+    val stride = side * 4
+    val raw = ByteArray(side * (stride + 1))
+    for (y in 0 until side) {
+        val row = y * (stride + 1)
+        raw[row] = 0  // filter type: none
+        for (x in 0 until side) {
+            val pixel = if (x < side / 2) OPAQUE_PURPLE else OPAQUE_BLACK
+            val at = row + 1 + x * 4
+            raw[at] = (pixel ushr 16).toByte()      // R
+            raw[at + 1] = (pixel ushr 8).toByte()   // G
+            raw[at + 2] = pixel.toByte()            // B
+            raw[at + 3] = (pixel ushr 24).toByte()  // A
+        }
+    }
+    val header = ByteBuffer.allocate(13)
+        .putInt(side)
+        .putInt(side)
+        .put(8)   // bit depth
+        .put(6)   // colour type: RGBA
+        .put(0)   // deflate
+        .put(0)   // adaptive filtering
+        .put(0)   // no interlace
+        .array()
+    val out = ByteArrayOutputStream()
+    out.write(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10))
+    writeChunk(out, "IHDR", header)
+    writeChunk(out, "IDAT", deflate(raw))
+    writeChunk(out, "IEND", ByteArray(0))
+    return out.toByteArray()
+}
 
 /**
- * JPEG bytes of a [side] by [side] image. A second encoding on purpose: a
- * consumer's icon is whatever ImageIO reads, and each reader brings JDK
- * metadata of its own into a native image.
+ * JPEG bytes of a [side] by [side] image, encoded through ImageIO. Only the
+ * Linux check posts one: a consumer's icon is whatever ImageIO reads, and each
+ * reader brings JDK metadata of its own into a native image, so the backend
+ * that decodes icons is checked against more than one.
  */
-internal fun checkJpeg(side: Int): ByteArray = encoded(side, "JPEG", BufferedImage.TYPE_INT_RGB)
-
-private fun encoded(side: Int, format: String, imageType: Int): ByteArray {
-    val image = BufferedImage(side, side, imageType)
+internal fun checkJpeg(side: Int): ByteArray {
+    val image = BufferedImage(side, side, BufferedImage.TYPE_INT_RGB)
     for (y in 0 until side) {
         for (x in 0 until side) {
             image.setRGB(x, y, if (x < side / 2) OPAQUE_PURPLE else OPAQUE_BLACK)
         }
     }
     val out = ByteArrayOutputStream()
-    if (!ImageIO.write(image, format, out)) fail("no ImageIO writer for $format")
+    if (!ImageIO.write(image, "JPEG", out)) fail("no ImageIO writer for JPEG")
     return out.toByteArray()
+}
+
+/** One PNG chunk: length, type, data, and the CRC over the type and the data. */
+private fun writeChunk(out: ByteArrayOutputStream, type: String, data: ByteArray) {
+    val typeBytes = type.toByteArray(Charsets.US_ASCII)
+    out.write(ByteBuffer.allocate(4).putInt(data.size).array())
+    out.write(typeBytes)
+    out.write(data)
+    val crc = CRC32()
+    crc.update(typeBytes)
+    crc.update(data)
+    out.write(ByteBuffer.allocate(4).putInt(crc.value.toInt()).array())
+}
+
+private fun deflate(raw: ByteArray): ByteArray {
+    val deflater = Deflater()
+    try {
+        deflater.setInput(raw)
+        deflater.finish()
+        val out = ByteArrayOutputStream(raw.size / 2)
+        val buffer = ByteArray(8192)
+        while (!deflater.finished()) {
+            out.write(buffer, 0, deflater.deflate(buffer))
+        }
+        return out.toByteArray()
+    } finally {
+        deflater.end()
+    }
 }
 
 private const val OPAQUE_PURPLE = 0xFFBB86FC.toInt()
