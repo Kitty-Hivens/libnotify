@@ -22,6 +22,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   on Windows and macOS it posts, replaces and cancels for real. CI runs it on all
   three, and records the same program under the tracing agent beside it.
 
+### Documented
+- macOS: a GraalVM native image needs an `.app` bundle with a
+  `CFBundleIdentifier` for notifications to work at all. The notification center
+  is only given to a process that has one, so a bare executable gets null from
+  `Notifier.create`. On the JVM the JDK's own bundle covers this, which is why
+  it shows up only in a native build.
+
 ### Changed
 - The Windows backend declares its WinRT call shapes in `WinRtBindings` instead
   of building one at each call site, and every upcall stub on both platforms that

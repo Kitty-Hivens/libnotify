@@ -63,6 +63,12 @@ itself: no flags, no hand-written configuration. Pass
 Linux goes through AWT and ImageIO, so a native image that posts icons pulls in
 `java.desktop` and the JDK libraries beside it.
 
+On macOS a native image has to live in an `.app` bundle carrying a
+`CFBundleIdentifier`. `NSUserNotificationCenter` hands no notification center to
+a process without one, so `Notifier.create` returns null for a bare executable,
+the same graceful degradation as a machine with no notification service. Running
+on the JVM never shows this, since the JDK is itself a bundle.
+
 CI builds a check program as a native image against the jar and its metadata and
 runs it on Linux, Windows and macOS on every change, using GraalVM for JDK 25.
 The metadata itself is generated from the code and compared with the committed

@@ -310,9 +310,52 @@ tasks.register<Exec>("nativeCheck") {
     val main = nativeCheckMain
     onlyIf("a check program for this OS") { main != null }
     val image = nativeCheckImage
+    // Beside the build's own output directory, not inside it: a bundle written
+    // into it would leave nativeCheckBuild's output changed and rebuild the
+    // image on the next run.
+    val bundleDir = layout.buildDirectory.dir("native-check-app")
     val linux = hostIsLinux
+    val mac = osName.contains("mac")
     doFirst {
-        (this as Exec).commandLine(image.get().asFile.absolutePath)
+        // On macOS the image goes into a minimal .app first. NSUserNotification
+        // gives a notification center only to a process with a bundle
+        // identifier, and a native image is a bare executable: the JVM gets one
+        // from the JDK's own Info.plist, which is why the same program passes
+        // under the agent and would get null from Notifier.create here. A real
+        // consumer ships a bundle, so this is what one looks like, and the
+        // backend's foreign calls get exercised instead of skipped. Inline
+        // rather than a function of the build script, which the configuration
+        // cache cannot carry into a task action.
+        val executable = if (!mac) {
+            image.get().asFile
+        } else {
+            val built = image.get().asFile
+            val bundle = File(bundleDir.get().asFile, "${built.name}.app")
+            val macOsDir = File(bundle, "Contents/MacOS")
+            macOsDir.mkdirs()
+            // The image's companion libraries load from beside the executable.
+            built.parentFile.listFiles().orEmpty()
+                .filter { it.isFile }
+                .forEach { it.copyTo(File(macOsDir, it.name), overwrite = true).setExecutable(true) }
+            File(bundle, "Contents/Info.plist").writeText(
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0">
+                <dict>
+                  <key>CFBundleIdentifier</key><string>dev.hivens.libnotify.check</string>
+                  <key>CFBundleExecutable</key><string>${built.name}</string>
+                  <key>CFBundleName</key><string>libnotify native check</string>
+                  <key>CFBundlePackageType</key><string>APPL</string>
+                  <key>CFBundleVersion</key><string>1</string>
+                  <key>LSUIElement</key><true/>
+                </dict>
+                </plist>
+                """.trimIndent() + "\n",
+            )
+            File(macOsDir, built.name)
+        }
+        (this as Exec).commandLine(executable.absolutePath)
         // An address of the shape TestBus insists on, so a check run by hand
         // cannot post to the desktop's session bus. The program starts the
         // daemon on it itself.
