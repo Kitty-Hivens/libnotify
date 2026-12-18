@@ -1,0 +1,18 @@
+# The JDK entries the library needs beyond its own code, recorded with the
+# GraalVM native-image agent (./gradlew nativeAgentRun, which CI also runs and
+# uploads per platform). NativeImageMetadataTest splices this file into the
+# shipped reachability-metadata.json, one JSON entry per line under the section
+# it belongs to. Lines starting with # are ignored.
+#
+# Short, and meant to stay short: the library decodes no images and reads no
+# resources, so what is left is the security providers behind the random part
+# of a notification id and the hash an icon file is named after, plus one JNI
+# lookup the JDK's own native code makes. An entry here is the same on every
+# platform, so none of them is conditional.
+REFLECTION
+{"type": "java.lang.Boolean", "jniAccessible": true, "methods": [{"name": "getBoolean", "parameterTypes": ["java.lang.String"]}]}
+{"type": "sun.security.provider.NativePRNG", "methods": [{"name": "<init>", "parameterTypes": ["java.security.SecureRandomParameters"]}]}
+{"type": "sun.security.provider.SHA", "methods": [{"name": "<init>", "parameterTypes": []}]}
+{"type": "sun.security.provider.SHA2$SHA256", "methods": [{"name": "<init>", "parameterTypes": []}]}
+
+RESOURCES

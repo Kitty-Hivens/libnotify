@@ -2,6 +2,9 @@ package dev.hivens.libnotify.it
 
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -18,31 +21,22 @@ internal class ReceivedNotify(
     val hints: Map<String, Any?>,
     val expireTimeout: Int,
 ) {
-    /** The `image-data` hint: width, height, rowstride, has_alpha, bits, channels, pixels. */
-    val image: ReceivedImage?
-        get() {
-            val fields = hints["image-data"] as List<*>? ?: return null
-            return ReceivedImage(
-                width = fields[0] as Int,
-                height = fields[1] as Int,
-                rowstride = fields[2] as Int,
-                hasAlpha = fields[3] as Boolean,
-                bitsPerSample = fields[4] as Int,
-                channels = fields[5] as Int,
-                pixels = fields[6] as ByteArray,
-            )
-        }
-}
+    /** The `image-path` hint of specification 1.2, a `file://` URI or an icon name. */
+    val imagePath: String?
+        get() = hints["image-path"] as String?
 
-internal class ReceivedImage(
-    val width: Int,
-    val height: Int,
-    val rowstride: Int,
-    val hasAlpha: Boolean,
-    val bitsPerSample: Int,
-    val channels: Int,
-    val pixels: ByteArray,
-)
+    /** The same under the spelling specification 1.1 used, which old servers read. */
+    val legacyImagePath: String?
+        get() = hints["image_path"] as String?
+
+    /** The file the image path points at, or null when there is no path or it is a plain icon name. */
+    val imageFile: Path?
+        get() = imagePath?.takeIf { it.startsWith("file:") }?.let { Path.of(URI.create(it)) }
+
+    /** The bytes the server would read for this notification's image. */
+    val imageBytes: ByteArray?
+        get() = imageFile?.let { Files.readAllBytes(it) }
+}
 
 /** How the fake answers method calls. */
 internal sealed interface ServerMode {

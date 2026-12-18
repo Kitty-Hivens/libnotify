@@ -21,9 +21,8 @@ import java.lang.reflect.Modifier
  * lookups registered at build time, so a downcall shape or an upcall target
  * added without updating the file would fail only in a consumer's native build.
  * This rebuilds the expected file from the descriptor lists the backends bind
- * from, plus the JDK entries for the Linux backend's AWT and ImageIO use kept in
- * src/test/resources/native-image/awt-imageio-entries.txt, and fails when the
- * committed file differs.
+ * from, plus the JDK entries kept in src/test/resources/native-image/jdk-entries.txt,
+ * and fails when the committed file differs.
  *
  * To regenerate: `LIBNOTIFY_WRITE_NATIVE_METADATA=1 ./gradlew test --tests '*NativeImageMetadataTest'`.
  */
@@ -103,11 +102,10 @@ class NativeImageMetadataTest {
             "    {\n      \"type\": \"${owner.name}\",\n      \"methods\": [\n$methodLines\n      ]\n    }"
         }
         val reflection = (upcallReflection + jdkReflection.map { "    $it" }).joinToString(",\n")
-        val resources = jdkResources.joinToString(",\n") { "    $it" }
         return buildString {
             append("{\n")
             append("  \"reflection\": [\n").append(reflection).append("\n  ],\n")
-            append("  \"resources\": [\n").append(resources).append("\n  ],\n")
+            append("  \"resources\": ").append(section(jdkResources)).append(",\n")
             append("  \"foreign\": {\n")
             append("    \"downcalls\": [\n").append(downcalls.joinToString(",\n") { "      $it" }).append("\n    ],\n")
             append("    \"upcalls\": [\n").append(upcalls.joinToString(",\n") { "      $it" }).append("\n    ]\n")
@@ -116,10 +114,10 @@ class NativeImageMetadataTest {
         }
     }
 
-    /** The REFLECTION and RESOURCES sections of awt-imageio-entries.txt, one JSON entry per line. */
+    /** The REFLECTION and RESOURCES sections of jdk-entries.txt, one JSON entry per line. */
     private fun jdkEntries(): Pair<List<String>, List<String>> {
-        val text = javaClass.getResource("/native-image/awt-imageio-entries.txt")?.readText()
-            ?: error("awt-imageio-entries.txt is missing from the test resources")
+        val text = javaClass.getResource("/native-image/jdk-entries.txt")?.readText()
+            ?: error("jdk-entries.txt is missing from the test resources")
         val sections = mutableMapOf<String, MutableList<String>>()
         var current: MutableList<String>? = null
         for (line in text.lines()) {
@@ -131,6 +129,10 @@ class NativeImageMetadataTest {
         }
         return sections["REFLECTION"].orEmpty() to sections["RESOURCES"].orEmpty()
     }
+
+    /** A JSON array of entries, each on its own line, or `[]` when there are none. */
+    private fun section(entries: List<String>): String =
+        if (entries.isEmpty()) "[]" else entries.joinToString(",\n", prefix = "[\n", postfix = "\n  ]") { "    $it" }
 
     private fun signature(descriptor: FunctionDescriptor): String {
         val returnType = descriptor.returnLayout().map(::typeName).orElse("void")

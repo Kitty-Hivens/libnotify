@@ -1,7 +1,6 @@
 package dev.hivens.libnotify.it
 
 import dev.hivens.libnotify.NotificationEvent
-import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.BlockingQueue
@@ -9,7 +8,6 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.zip.CRC32
 import java.util.zip.Deflater
-import javax.imageio.ImageIO
 import kotlin.system.exitProcess
 
 /**
@@ -98,11 +96,9 @@ internal fun eventQueue(): BlockingQueue<NotificationEvent> = LinkedBlockingQueu
 /**
  * PNG bytes of a [side] by [side] image, two colours so a flipped decode shows.
  *
- * Written byte by byte rather than through ImageIO, which would be the obvious
- * way: encoding one pulls AWT into the image, and AWT's JNI initialisation is
- * platform-specific metadata that has nothing to do with the library. Windows
- * passes icon bytes to the shell as a file and macOS decodes them through
- * AppKit, so a check on either must not need AWT to produce a fixture.
+ * Written byte by byte rather than through ImageIO: the library carries no
+ * image decoder on any platform, and a check that pulled AWT in to make its
+ * fixture would put java.desktop back into the image it is there to measure.
  */
 internal fun checkPng(side: Int): ByteArray {
     val stride = side * 4
@@ -133,24 +129,6 @@ internal fun checkPng(side: Int): ByteArray {
     writeChunk(out, "IHDR", header)
     writeChunk(out, "IDAT", deflate(raw))
     writeChunk(out, "IEND", ByteArray(0))
-    return out.toByteArray()
-}
-
-/**
- * JPEG bytes of a [side] by [side] image, encoded through ImageIO. Only the
- * Linux check posts one: a consumer's icon is whatever ImageIO reads, and each
- * reader brings JDK metadata of its own into a native image, so the backend
- * that decodes icons is checked against more than one.
- */
-internal fun checkJpeg(side: Int): ByteArray {
-    val image = BufferedImage(side, side, BufferedImage.TYPE_INT_RGB)
-    for (y in 0 until side) {
-        for (x in 0 until side) {
-            image.setRGB(x, y, if (x < side / 2) OPAQUE_PURPLE else OPAQUE_BLACK)
-        }
-    }
-    val out = ByteArrayOutputStream()
-    if (!ImageIO.write(image, "JPEG", out)) fail("no ImageIO writer for JPEG")
     return out.toByteArray()
 }
 

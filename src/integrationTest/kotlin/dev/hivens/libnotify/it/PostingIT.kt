@@ -6,17 +6,17 @@ import dev.hivens.libnotify.NotifierConfig
 import dev.hivens.libnotify.Timeout
 import dev.hivens.libnotify.Urgency
 import io.kotest.matchers.collections.shouldHaveSize
-import io.kotest.matchers.comparables.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldEndWith
+import io.kotest.matchers.string.shouldStartWith
 import org.junit.jupiter.api.Test
-import java.nio.file.FileSystems
 import java.nio.file.Files
-import java.nio.file.StandardWatchEventKinds
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import javax.imageio.ImageIO
 
 /** What a post puts on the wire, and the handle it returns. */
 internal class PostingIT : BusTest() {
@@ -199,84 +199,109 @@ internal class PostingIT : BusTest() {
         notifier().notify(titled("t"))
         val got = server.awaitNotify()
         got.appIcon shouldBe ""
-        got.image shouldBe null
+        got.imagePath shouldBe null
     }
 
     @Test
-    fun `icon bytes arrive as straight RGBA pixels, red first, alpha kept`() {
+    fun `icon bytes reach the server as a file holding exactly those bytes`() {
         val server = daemon()
-        notifier().notify(Notification(title = "t", iconBytes = pngOf(0x80FF0000.toInt(), 0xFF00FF00.toInt())))
-        val image = server.awaitNotify().image!!
-        image.width shouldBe 2
-        image.height shouldBe 1
-        image.rowstride shouldBe 8
-        image.hasAlpha shouldBe true
-        image.bitsPerSample shouldBe 8
-        image.channels shouldBe 4
-        image.pixels.toList() shouldBe listOf<Byte>(-1, 0, 0, -128, 0, -1, 0, -1)
+        val bytes = pngOf(0x80FF0000.toInt(), 0xFF00FF00.toInt())
+        notifier().notify(Notification(title = "t", iconBytes = bytes))
+        val got = server.awaitNotify()
+        got.imagePath!! shouldStartWith "file:"
+        got.imageBytes!!.toList() shouldBe bytes.toList()
+    }
+
+    @Test
+    fun `the image path goes out under both spellings the specification has had`() {
+        val server = daemon()
+        notifier().notify(Notification(title = "t", iconBytes = pngOf(0xFF000000.toInt())))
+        val got = server.awaitNotify()
+        got.legacyImagePath shouldBe got.imagePath
+    }
+
+    @Test
+    fun `the icon file lives in the session runtime directory, readable by nobody else`() {
+        val server = daemon()
+        notifier().notify(Notification(title = "t", iconBytes = pngOf(0xFF000000.toInt())))
+        val file = server.awaitNotify().imageFile!!
+        // XDG_RUNTIME_DIR is a tmpfs, so an icon never reaches persistent storage.
+        file.startsWith(Path.of(System.getenv("XDG_RUNTIME_DIR"))) shouldBe true
+        PosixFilePermissions.toString(Files.getPosixFilePermissions(file)) shouldBe "rw-------"
+        PosixFilePermissions.toString(Files.getPosixFilePermissions(file.parent)) shouldBe "rwx------"
+    }
+
+    @Test
+    fun `the file is named for what the bytes are, so a server that goes by extension can read them`() {
+        val server = daemon()
+        val notifier = notifier()
+        notifier.notify(Notification(title = "t", iconBytes = pngOf(0xFF000000.toInt())))
+        server.awaitNotify().imageFile!!.fileName.toString() shouldEndWith ".png"
+        notifier.notify(Notification(title = "t", iconBytes = "<svg xmlns=\"x\"></svg>".toByteArray()))
+        server.awaitNotify().imageFile!!.fileName.toString() shouldEndWith ".svg"
+    }
+
+    @Test
+    fun `the same icon posted twice is written once and shared`() {
+        val server = daemon()
+        val notifier = notifier()
+        val bytes = pngOf(0xFF123456.toInt())
+        notifier.notify(Notification(title = "one", iconBytes = bytes))
+        val first = server.awaitNotify().imageFile!!
+        notifier.notify(Notification(title = "two", iconBytes = bytes))
+        val second = server.awaitNotify().imageFile!!
+        second shouldBe first
+        Files.list(first.parent).use { it.toList() } shouldHaveSize 1
+    }
+
+    @Test
+    fun `the app icon falls back to the icon file for a server that reads no image hint`() {
+        val server = daemon()
+        notifier().notify(Notification(title = "t", iconBytes = pngOf(0xFF000000.toInt())))
+        val got = server.awaitNotify()
+        got.appIcon shouldBe got.imagePath
     }
 
     @Test
     fun `the default icon bytes fill in, and a notification's own bytes win`() {
         val server = daemon()
-        val notifier = notifier(NotifierConfig(appName = "a", defaultIconBytes = pngOf(0xFF000000.toInt())))
+        val fallback = pngOf(0xFF000000.toInt())
+        val own = pngOf(0xFFFFFFFF.toInt())
+        val notifier = notifier(NotifierConfig(appName = "a", defaultIconBytes = fallback))
         notifier.notify(titled("t"))
-        server.awaitNotify().image!!.width shouldBe 1
-        notifier.notify(Notification(title = "t", iconBytes = pngOf(0, 0, 0)))
-        server.awaitNotify().image!!.width shouldBe 3
+        server.awaitNotify().imageBytes!!.toList() shouldBe fallback.toList()
+        notifier.notify(Notification(title = "t", iconBytes = own))
+        server.awaitNotify().imageBytes!!.toList() shouldBe own.toList()
     }
 
     @Test
-    fun `a big icon goes out scaled to 256 on its longest side, aspect kept`() {
+    fun `an explicit icon name is not hidden by the default icon bytes`() {
         val server = daemon()
-        notifier().notify(Notification(title = "t", iconBytes = pngOfSize(1024, 512)))
-        val image = server.awaitNotify().image!!
-        image.width shouldBe 256
-        image.height shouldBe 128
-        image.rowstride shouldBe 256 * 4
-        image.pixels.size shouldBe 256 * 128 * 4
-    }
-
-    @Test
-    fun `an icon claiming an enormous size posts without an image and without decoding it`() {
-        val server = daemon()
-        val notifier = notifier()
-        elapsedMillis {
-            notifier.notify(Notification(title = "t", iconBytes = pngClaiming(30_000, 30_000))) shouldNotBe null
-        } shouldBeLessThan 2_000L
+        val notifier = notifier(NotifierConfig(appName = "a", defaultIconBytes = pngOf(0xFF000000.toInt())))
+        notifier.notify(Notification(title = "t", iconName = "dialog-warning")) shouldNotBe null
         val got = server.awaitNotify()
-        got.summary shouldBe "t"
-        got.image shouldBe null
+        got.appIcon shouldBe "dialog-warning"
+        // An image outranks a name on the server, so the fallback image stays home.
+        got.imagePath shouldBe null
     }
 
     @Test
-    fun `decoding an icon never writes it to disk, not even for a moment`() {
+    fun `bytes that are no image at all still go out, for the server to make of them what it will`() {
         val server = daemon()
-        val notifier = notifier()
-        // Encoded before the watch starts: writing a PNG through ImageIO caches
-        // to a file of its own, which is the test's doing, not the library's.
-        val icon = Notification(title = "t", iconBytes = pngOfSize(64, 64))
-        // ImageIO caches a stream it reads in a temporary file, deleted again on
-        // close, so the file is gone afterwards either way. Watching its cache
-        // directory catches the creation itself.
-        val cacheDir = Files.createTempDirectory("imageio-cache")
-        ImageIO.setCacheDirectory(cacheDir.toFile())
-        FileSystems.getDefault().newWatchService().use { watch ->
-            cacheDir.register(watch, StandardWatchEventKinds.ENTRY_CREATE)
-            notifier.notify(icon)
-            server.awaitNotify().image shouldNotBe null
-            watch.poll(500, TimeUnit.MILLISECONDS) shouldBe null
-        }
-    }
-
-    @Test
-    fun `undecodable icon bytes still post the text`() {
-        val server = daemon()
-        val handle = notifier().notify(Notification(title = "t", iconBytes = byteArrayOf(1, 2, 3)))
+        val bytes = byteArrayOf(1, 2, 3)
+        val handle = notifier().notify(Notification(title = "t", iconBytes = bytes))
         handle shouldNotBe null
         val got = server.awaitNotify()
         got.summary shouldBe "t"
-        got.image shouldBe null
+        got.imageBytes!!.toList() shouldBe bytes.toList()
+    }
+
+    @Test
+    fun `a big icon goes out whole, since the server decides what to do with it`() {
+        val server = daemon()
+        val big = pngOfSize(1024, 512)
+        notifier().notify(Notification(title = "t", iconBytes = big))
+        server.awaitNotify().imageBytes!!.size shouldBe big.size
     }
 
     @Test

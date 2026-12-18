@@ -21,8 +21,10 @@ package dev.hivens.libnotify
  * @property defaultIconName Optional freedesktop themed icon name used as the
  *   `app_icon` when a [Notification] supplies neither
  *   [Notification.iconBytes] nor [Notification.iconName]. Ignored off Linux.
- * @property defaultIconBytes Optional encoded image (PNG) used as the fallback
+ * @property defaultIconBytes Optional encoded image used as the fallback
  *   per-notification image when a [Notification] carries no icon of its own.
+ *   A notification that names an icon through [Notification.iconName] keeps
+ *   that name instead, since an image outranks a name on a freedesktop server.
  *   If set, must be non-empty.
  */
 // Not a data class, for the reason given on Notification.

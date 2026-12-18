@@ -5,6 +5,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- Linux: icons are handed to the notification server as a file through the
+  `image-path` hint instead of being decoded into pixels for `image-data`. The
+  server decodes them, which is the same code that draws every other
+  notification on that desktop, so an icon in any format the machine can read
+  now works, SVG included. The bytes go to a directory of this process's own
+  under `XDG_RUNTIME_DIR`, a tmpfs, at mode 700, named after their SHA-256 so
+  the same icon is written once, and the directory is removed when the process
+  exits. A server that keeps notifications in a history reads the file again
+  when the user opens it, which is why the files outlive a `close()`. Where
+  `XDG_RUNTIME_DIR` is unset the temporary directory stands in, and the library
+  logs that it did. The hint also goes out under the `image_path` spelling that
+  specification 1.1 used, and the file's path fills in `app_icon` when nothing
+  named an icon, so a server that reads neither hint still shows something.
+- Linux: the library no longer carries an image decoder, so AWT and ImageIO are
+  gone from it. A GraalVM native image drops `java.desktop` with them: the
+  check program went from 29.7 MiB with eight JDK libraries beside it to
+  21.0 MiB as a single executable, and the shipped metadata from 64 reflection
+  entries and 8 resource entries to 4 and none.
+- Linux: the ceiling on an icon's size and the scaling to 256 on its longest
+  side are gone with the decoding. What a server does with a large image is its
+  own policy now.
+- Linux: a notification that names an icon through `Notification.iconName` is no
+  longer overridden by `NotifierConfig.defaultIconBytes`. An image outranks a
+  name on the server, so the fallback image used to hide the name the caller
+  asked for.
+
 ### Added
 - GraalVM native-image metadata in the jar, under
   `META-INF/native-image/dev.hivens/libnotify/reachability-metadata.json`: every

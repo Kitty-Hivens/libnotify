@@ -28,10 +28,11 @@ import java.util.Collections
  * @property body Secondary text under the title. Always plain text on every
  *   backend: `<b>` shows as those three characters. Where a server parses the
  *   body as markup ([NotifierCapabilities.bodyMarkup]), the library escapes it.
- * @property iconBytes Optional per-notification image as encoded bytes (PNG is
- *   universal). Decoded by the library on backends that take raw pixels
- *   (freedesktop `image-data` hint), see [NotifierCapabilities.icons]. If set,
- *   must be non-empty.
+ * @property iconBytes Optional per-notification image as encoded bytes. The
+ *   library never decodes them: every backend hands the bytes to the platform,
+ *   which reads whatever that desktop can display, so PNG is the safe choice
+ *   and anything the system knows, an SVG included, works where the system
+ *   knows it. See [NotifierCapabilities.icons]. If set, must be non-empty.
  * @property iconName Optional freedesktop themed icon name (e.g.
  *   `"dialog-information"`). Used as the `app_icon` on Linux, ignored where the
  *   platform has no icon-theme concept. When both [iconBytes] and [iconName]
