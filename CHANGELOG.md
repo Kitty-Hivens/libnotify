@@ -5,7 +5,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Windows: a toast image is named for what its bytes are instead of always
+  `.png`, and two different icons can no longer collide on one file. The cache
+  was keyed by `ByteArray.hashCode`, where a collision would have shown one
+  notification's image on another's toast.
+
 ### Changed
+- Windows: image files are written through the same code as on Linux, so they
+  land in a directory of this process's own rather than loose in the temporary
+  directory, and are named after the SHA-256 of their contents.
 - Linux: icons are handed to the notification server as a file through the
   `image-path` hint instead of being decoded into pixels for `image-data`. The
   server decodes them, which is the same code that draws every other

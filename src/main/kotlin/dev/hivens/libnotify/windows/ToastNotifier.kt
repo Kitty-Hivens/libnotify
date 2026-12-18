@@ -5,6 +5,7 @@ import dev.hivens.libnotify.DismissReason
 import dev.hivens.libnotify.DispatchCalls
 import dev.hivens.libnotify.EventListeners
 import dev.hivens.libnotify.HandleIssuer
+import dev.hivens.libnotify.IconFiles
 import dev.hivens.libnotify.Notification
 import dev.hivens.libnotify.NotificationEvent
 import dev.hivens.libnotify.NotificationHandle
@@ -18,8 +19,6 @@ import org.slf4j.LoggerFactory
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
-import java.nio.file.Files
-import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -71,6 +70,9 @@ internal class ToastNotifier private constructor(
     private val listeners = EventListeners(log)
     private val calls = DispatchCalls(log)
     private val handles = HandleIssuer()
+
+    /** Where image bytes become a file for the shell to read. */
+    private val icons = IconFiles(log)
 
     // Written by the dispatch thread at startup, read by it thereafter.
     @Volatile private var notifier: MemorySegment = MemorySegment.NULL
@@ -368,20 +370,13 @@ internal class ToastNotifier private constructor(
     private fun fire(event: NotificationEvent) = listeners.fire(event)
 
 
-    /** Write image bytes to a temp PNG and return its `file:///` URI, content-cached. Null if no bytes / on failure. */
-    private fun resolveImageUri(bytes: ByteArray?): String? {
-        if (bytes == null) return null
-        val key = bytes.contentHashCode()
-        IMAGE_CACHE[key]?.let { return it }
-        return runCatching {
-            val file: Path = Files.createTempFile("libnotify-", ".png")
-            file.toFile().deleteOnExit()
-            Files.write(file, bytes)
-            val uri = file.toUri().toString()  // file:///C:/...
-            IMAGE_CACHE[key] = uri
-            uri
-        }.getOrElse { log.warn("toast image temp-file write failed, posting without image: {}", it.message); null }
-    }
+    /**
+     * The `file:///C:/...` URI of a file holding the image bytes, or null when
+     * there are none. The shell reads a toast's image from a path, never
+     * inline, so the bytes go to a file whatever their format is (see
+     * [IconFiles], which the freedesktop backend writes through as well).
+     */
+    private fun resolveImageUri(bytes: ByteArray?): String? = bytes?.let { icons.uriFor(it) }
 
     internal companion object {
         private val log = LoggerFactory.getLogger("libnotify.Toast")
@@ -394,9 +389,6 @@ internal class ToastNotifier private constructor(
 
         /** COM identity of a shown toast -> owning notifier. Concurrent: callbacks look it up off-thread. */
         private val OWNER = ConcurrentHashMap<Long, ToastNotifier>()
-
-        /** Content-hash -> file URI for toast images, so repeated posts of the same icon reuse one temp file. */
-        private val IMAGE_CACHE = ConcurrentHashMap<Int, String>()
 
         @Volatile private var lastBindings: WinRtBindings? = null
         @Volatile private var activatedHandler: MemorySegment = MemorySegment.NULL

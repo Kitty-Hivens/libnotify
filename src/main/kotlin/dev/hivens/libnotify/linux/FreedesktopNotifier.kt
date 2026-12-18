@@ -5,6 +5,7 @@ import dev.hivens.libnotify.DismissReason
 import dev.hivens.libnotify.DispatchCalls
 import dev.hivens.libnotify.EventListeners
 import dev.hivens.libnotify.HandleIssuer
+import dev.hivens.libnotify.IconFiles
 import dev.hivens.libnotify.Notification
 import dev.hivens.libnotify.NotificationEvent
 import dev.hivens.libnotify.NotificationHandle

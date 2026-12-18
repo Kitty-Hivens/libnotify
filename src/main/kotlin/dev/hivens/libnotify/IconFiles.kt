@@ -1,4 +1,4 @@
-package dev.hivens.libnotify.linux
+package dev.hivens.libnotify
 
 import org.slf4j.Logger
 import java.nio.file.FileAlreadyExistsException
@@ -10,26 +10,25 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Hands icon bytes to the notification server as a file.
- *
- * The freedesktop server reads an image either as raw pixels in the
- * `image-data` hint or from a path in `image-path`. Taking the second route is
- * what keeps this library out of the decoding business: whatever the desktop
- * can display, from PNG to an SVG its icon theme is full of, goes through
- * untouched, decoded by the same code that draws every other notification on
- * that machine.
+ * Hands icon bytes to the platform as a file, which is how two of the three
+ * backends take an image: a freedesktop server reads the path in the
+ * `image-path` hint, and the Windows shell reads the `src` of a toast's image
+ * element. Neither takes bytes inline, and this library decodes nothing, so
+ * whatever the desktop can display goes through untouched.
  *
  * Where the file goes matters, since an icon can be a photograph or somebody's
- * avatar. `XDG_RUNTIME_DIR` is a tmpfs the session owns, so the bytes stay in
- * memory and never reach persistent storage, in a directory of this process's
- * own at mode 700. Only when that variable is unset, which a desktop session is
- * required to set, does this fall back to the temporary directory and say so.
+ * avatar. On Linux `XDG_RUNTIME_DIR` is a tmpfs the session owns, so the bytes
+ * stay in memory and never reach persistent storage; elsewhere, and on a
+ * session that failed to set it, the temporary directory stands in. Either way
+ * the files live in a directory of this process's own, readable by nobody else
+ * where the filesystem can say so.
  *
  * Files are named after the SHA-256 of their contents, so posting the same icon
- * again writes nothing, and two notifications with the same icon share one
- * file. They live until the process exits rather than until [close], because a
- * server with the `persistence` capability keeps notifications in a history the
- * user opens later and reads the file again at that point.
+ * again writes nothing, two notifications with the same icon share one file,
+ * and no two different icons can ever collide on one name. They live until the
+ * process exits rather than until a notifier closes, because a notification
+ * kept in a server's history, or in the Windows Action Center, is drawn from
+ * that file again when the user opens it.
  */
 internal class IconFiles(private val log: Logger) {
 
@@ -68,33 +67,53 @@ internal class IconFiles(private val log: Logger) {
     private fun directory(): Path? {
         directory?.let { return it }
         if (unusable) return null
-        val runtimeDir = System.getenv("XDG_RUNTIME_DIR")
-        val parent = if (!runtimeDir.isNullOrBlank()) {
-            Path.of(runtimeDir)
-        } else {
+        val parent = Path.of(runtimeDir() ?: System.getProperty("java.io.tmpdir"))
+        return runCatching { createDirectory(parent) }
+            .getOrElse {
+                log.warn("could not make a directory for notification icons under {}: {}", parent, it.message)
+                unusable = true
+                null
+            }
+            ?.also { directory = it }
+    }
+
+    /**
+     * The session's runtime directory, or null to fall back to the temporary
+     * one. Only Linux has the variable, and a session there is required to set
+     * it, so saying it is missing is worth a line in the log: it means icons
+     * reach the disk where they otherwise would not.
+     */
+    private fun runtimeDir(): String? {
+        val value = System.getenv("XDG_RUNTIME_DIR")
+        if (!value.isNullOrBlank()) return value
+        if (System.getProperty("os.name", "").lowercase().contains("linux")) {
             log.info(
                 "XDG_RUNTIME_DIR is unset, so notification icons are written under {} instead of the session's " +
                     "tmpfs. They are deleted when this process exits.",
                 System.getProperty("java.io.tmpdir"),
             )
-            Path.of(System.getProperty("java.io.tmpdir"))
         }
-        return runCatching {
-            val attributes = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
-            val created = Files.createTempDirectory(parent, "libnotify-icons-", attributes)
-            created.toFile().deleteOnExit()
-            created.also { directory = it }
-        }.getOrElse {
-            log.warn("could not make a directory for notification icons under {}: {}", parent, it.message)
-            unusable = true
-            null
-        }
+        return null
+    }
+
+    private fun createDirectory(parent: Path): Path {
+        // Windows has no POSIX permissions, and createTempDirectory refuses the
+        // attribute there rather than ignoring it.
+        val created = runCatching { Files.createTempDirectory(parent, PREFIX, ownerOnlyDirectory) }
+            .getOrElse { Files.createTempDirectory(parent, PREFIX) }
+        created.toFile().deleteOnExit()
+        return created
     }
 
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     private companion object {
+        private const val PREFIX = "libnotify-icons-"
+
+        private val ownerOnlyDirectory =
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
+
         /**
          * The file extension for what [bytes] look like. Reading the first few
          * bytes is not decoding: it is there because a server may pick its
