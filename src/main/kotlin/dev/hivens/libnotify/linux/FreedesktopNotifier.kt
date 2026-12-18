@@ -16,15 +16,9 @@ import dev.hivens.libnotify.Subscription
 import dev.hivens.libnotify.Timeout
 import dev.hivens.libnotify.Urgency
 import org.slf4j.LoggerFactory
-import java.awt.AlphaComposite
-import java.awt.RenderingHints
-import java.awt.image.BufferedImage
-import java.io.ByteArrayInputStream
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.imageio.ImageIO
-import javax.imageio.stream.MemoryCacheImageInputStream
 
 /**
  * Linux notification backend -- `org.freedesktop.Notifications` over the D-Bus
@@ -50,6 +44,13 @@ import javax.imageio.stream.MemoryCacheImageInputStream
  * connection, so a restarted bus needs nothing from the host application. What
  * belonged to the old bus is dropped with it: notifications posted before no
  * longer report events and cannot be cancelled.
+ *
+ * **Icons.** The library decodes nothing. Bytes a consumer passes are written
+ * to a file in the session's runtime directory, a tmpfs, and the server is sent
+ * its path in the `image-path` hint, so whatever that desktop can display works,
+ * an SVG included (see [IconFiles]). The alternative, the `image-data` hint,
+ * would mean carrying an image decoder and a scaler for every format a consumer
+ * might pass, which the machine already has behind the notification server.
  *
  * **Whose ids.** A server's notification id only means something to that server.
  * Every id this backend keeps is paired with the unique bus name of the server
@@ -82,6 +83,9 @@ internal class FreedesktopNotifier private constructor(
     /** Work from [notify] / [cancel], run on the [dispatchThread]. */
     private val calls = DispatchCalls(log)
 
+    /** Where icon bytes are handed to the server, since this backend decodes nothing. */
+    private val icons = IconFiles(log)
+
     // These maps are touched ONLY on the dispatch thread (doNotify, doCancel,
     // dispatchSignal all run there), so plain HashMaps are safe: no concurrent
     // access despite the public API being callable from any thread.
@@ -112,15 +116,21 @@ internal class FreedesktopNotifier private constructor(
 
     override fun notify(notification: Notification): NotificationHandle? {
         if (!open.get()) return null
-        // Decoded here, on the caller's thread: a big icon must not hold the one
-        // thread every other call and every event waits for.
-        val own = notification.iconBytes
-        val image = if (own != null) decodeIcon(own) else defaultImage
-        return calls.call("Notify", null, QUEUE_WAIT_MS, WORK_CAP_MS) { doNotify(notification, image) }
+        // Written here, on the caller's thread: a large icon must not hold the
+        // one thread every other call and every event waits for. The first post
+        // of a given icon writes a file, the ones after it reuse that file.
+        val iconUri = iconBytesFor(notification)?.let { icons.uriFor(it) }
+        return calls.call("Notify", null, QUEUE_WAIT_MS, WORK_CAP_MS) { doNotify(notification, iconUri) }
     }
 
-    /** The config's fallback icon, decoded once rather than on every post that uses it. */
-    private val defaultImage: RgbaImage? by lazy { config.defaultIconBytes?.let { decodeIcon(it) } }
+    /**
+     * The icon bytes this notification goes out with, or null for none. The
+     * config's fallback stands in only where the notification names no icon of
+     * its own: an image outranks a name on the server, so sending the fallback
+     * bytes beside an explicit [Notification.iconName] would hide that name.
+     */
+    private fun iconBytesFor(notification: Notification): ByteArray? =
+        notification.iconBytes ?: config.defaultIconBytes.takeIf { notification.iconName == null }
 
     override fun cancel(handle: NotificationHandle): Boolean {
         if (!open.get() || !handles.issued(handle)) return false
@@ -231,7 +241,7 @@ internal class FreedesktopNotifier private constructor(
 
     // ── Notify ───────────────────────────────────────────────────────────────
 
-    private fun doNotify(n: Notification, image: RgbaImage?): NotificationHandle? {
+    private fun doNotify(n: Notification, iconUri: String?): NotificationHandle? {
         if (!ensureConnected()) return null
         Arena.ofConfined().use { call ->
             // Null when nobody owns the service yet: the Notify may still start one.
@@ -249,8 +259,10 @@ internal class FreedesktopNotifier private constructor(
                 // meaningless, or worse, another application's notification.
                 val replacesId = n.tag?.let { publicToServer[it] }?.takeIf { it.owner == owner }?.id?.toInt() ?: 0
                 bindings.appendUint32(call, iter, replacesId)
+                // app_icon: a themed icon name, or the icon file for a server
+                // that reads no image hint at all, where it also takes a URI.
                 bindings.appendString(call, iter, DBusBindings.DBUS_TYPE_STRING,
-                    n.iconName ?: config.defaultIconName ?: "")
+                    n.iconName ?: config.defaultIconName ?: iconUri ?: "")
                 bindings.appendString(call, iter, DBusBindings.DBUS_TYPE_STRING, n.title)
                 bindings.appendString(call, iter, DBusBindings.DBUS_TYPE_STRING, body)
 
@@ -276,7 +288,12 @@ internal class FreedesktopNotifier private constructor(
                 bindings.appendDictByte(call, hints, "urgency", urgencyByte(n.urgency))
                 n.category?.let { bindings.appendDictString(call, hints, "category", it) }
                 config.appId?.let { bindings.appendDictString(call, hints, "desktop-entry", it) }
-                image?.let { bindings.appendDictImageData(call, hints, "image-data", it) }
+                // Both spellings: the hyphen is specification 1.2, the
+                // underscore is what 1.1 called it and what older servers read.
+                iconUri?.let {
+                    bindings.appendDictString(call, hints, "image-path", it)
+                    bindings.appendDictString(call, hints, "image_path", it)
+                }
                 bindings.closeContainer(iter, hints)
 
                 // expire_timeout: i
@@ -719,86 +736,6 @@ internal class FreedesktopNotifier private constructor(
                 closeEvents = true,
                 urgency = true,
             )
-        }
-
-        /**
-         * The largest image, by its header, that is decoded at all: 4096 by 4096.
-         * A small file can claim a far larger one, and decoding it would allocate
-         * gigabytes before anything checked.
-         */
-        private const val MAX_SOURCE_PIXELS = 4096L * 4096L
-
-        /**
-         * Longest side of the image that goes out. Servers draw notification
-         * images at a few dozen pixels, and every pixel is four bytes in the
-         * message, so a bigger one only costs time and memory on both ends.
-         */
-        private const val ICON_MAX_SIDE = 256
-
-        /**
-         * Decode encoded image bytes (PNG and anything else ImageIO reads) into
-         * tightly packed, non-premultiplied RGBA for the `image-data` hint, scaled
-         * down to [ICON_MAX_SIDE] keeping its aspect. Returns null when the bytes
-         * do not decode or claim more than [MAX_SOURCE_PIXELS]: the notification
-         * still posts, without the image.
-         *
-         * Reads through memory only. ImageIO.read on a stream would cache the
-         * bytes in a temporary file on disk first, which is no place for a
-         * user's avatar or whatever else an icon shows.
-         */
-        internal fun decodeIcon(bytes: ByteArray): RgbaImage? = runCatching {
-            MemoryCacheImageInputStream(ByteArrayInputStream(bytes)).use { input ->
-                val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull() ?: return@use null
-                try {
-                    reader.input = input
-                    val width = reader.getWidth(0)
-                    val height = reader.getHeight(0)
-                    if (width <= 0 || height <= 0 || width.toLong() * height > MAX_SOURCE_PIXELS) {
-                        log.warn("icon claims {}x{} pixels, posting without image", width, height)
-                        return@use null
-                    }
-                    toRgba(scaledToFit(reader.read(0), ICON_MAX_SIDE))
-                } finally {
-                    reader.dispose()
-                }
-            }
-        }.getOrElse {
-            log.warn("icon decode failed, posting without image: {}", it.message)
-            null
-        }
-
-        private fun scaledToFit(image: BufferedImage, maxSide: Int): BufferedImage {
-            val longest = maxOf(image.width, image.height)
-            if (longest <= maxSide) return image
-            val width = maxOf(1, image.width * maxSide / longest)
-            val height = maxOf(1, image.height * maxSide / longest)
-            val scaled = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
-            val g = scaled.createGraphics()
-            try {
-                g.composite = AlphaComposite.Src
-                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-                g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
-                g.drawImage(image, 0, 0, width, height, null)
-            } finally {
-                g.dispose()
-            }
-            return scaled
-        }
-
-        private fun toRgba(image: BufferedImage): RgbaImage {
-            val w = image.width
-            val h = image.height
-            val argb = IntArray(w * h)
-            image.getRGB(0, 0, w, h, argb, 0, w)
-            val out = ByteArray(w * h * 4)
-            for (i in argb.indices) {
-                val px = argb[i]
-                out[i * 4] = ((px ushr 16) and 0xFF).toByte()      // R
-                out[i * 4 + 1] = ((px ushr 8) and 0xFF).toByte()   // G
-                out[i * 4 + 2] = (px and 0xFF).toByte()            // B
-                out[i * 4 + 3] = ((px ushr 24) and 0xFF).toByte()  // A
-            }
-            return RgbaImage(w, h, out)
         }
 
         /** Encode plain text for a server that parses the body as XML-based markup. */

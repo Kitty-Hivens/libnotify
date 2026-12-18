@@ -46,13 +46,6 @@ internal fun DBusBindings.appendByte(call: Arena, iter: MemorySegment, value: By
     handle("dbus_message_iter_append_basic").invokeExact(iter, DBusBindings.DBUS_TYPE_BYTE.toInt(), buf) as Int
 }
 
-internal fun DBusBindings.appendBool(call: Arena, iter: MemorySegment, value: Boolean) {
-    // dbus_bool_t is 4 bytes on the wire, not 1.
-    val buf = call.allocate(LAYOUT_INT)
-    buf.set(LAYOUT_INT, 0, if (value) 1 else 0)
-    handle("dbus_message_iter_append_basic").invokeExact(iter, DBusBindings.DBUS_TYPE_BOOLEAN.toInt(), buf) as Int
-}
-
 // ── Containers ───────────────────────────────────────────────────────────────
 
 internal fun DBusBindings.openContainer(parent: MemorySegment, type: Byte, signature: MemorySegment, sub: MemorySegment) {
@@ -99,49 +92,6 @@ internal fun DBusBindings.appendDictByte(call: Arena, dict: MemorySegment, key: 
     closeContainer(dict, entry)
 }
 
-/**
- * Append the freedesktop `image-data` hint: a variant of `(iiibiiay)` --
- * width, height, rowstride, has_alpha, bits_per_sample, channels, and the raw
- * non-premultiplied RGBA bytes (red first, one row of `width*4` bytes after
- * another). This is how a notification carries an inline image without the
- * server reading a file path.
- */
-internal fun DBusBindings.appendDictImageData(call: Arena, dict: MemorySegment, key: String, image: RgbaImage) {
-    val entry = scratchIter(call)
-    openContainer(dict, DBusBindings.DBUS_TYPE_DICT_ENTRY, MemorySegment.NULL, entry)
-    appendString(call, entry, DBusBindings.DBUS_TYPE_STRING, key)
-
-    val variantSig = call.allocateUtf8("(iiibiiay)")
-    val variant = scratchIter(call)
-    openContainer(entry, DBusBindings.DBUS_TYPE_VARIANT, variantSig, variant)
-
-    val struct = scratchIter(call)
-    openContainer(variant, DBusBindings.DBUS_TYPE_STRUCT, MemorySegment.NULL, struct)
-    appendInt32(call, struct, image.width)
-    appendInt32(call, struct, image.height)
-    appendInt32(call, struct, image.width * 4)   // rowstride: tightly packed RGBA
-    appendBool(call, struct, true)               // has_alpha
-    appendInt32(call, struct, 8)                 // bits_per_sample
-    appendInt32(call, struct, 4)                 // channels (RGBA)
-
-    val byteSig = call.allocateUtf8("y")
-    val byteArr = scratchIter(call)
-    openContainer(struct, DBusBindings.DBUS_TYPE_ARRAY, byteSig, byteArr)
-    // Append the bytes one at a time -- the fixed-array helper isn't in the
-    // LOAD_SET. A 64x64 RGBA icon is 16 KB, well inside the budget for a
-    // per-byte append on an infrequent operation.
-    val byteBuf = call.allocate(LAYOUT_BYTE)
-    for (b in image.rgba) {
-        byteBuf.set(LAYOUT_BYTE, 0, b)
-        handle("dbus_message_iter_append_basic").invokeExact(byteArr, DBusBindings.DBUS_TYPE_BYTE.toInt(), byteBuf) as Int
-    }
-    closeContainer(struct, byteArr)
-
-    closeContainer(variant, struct)
-    closeContainer(entry, variant)
-    closeContainer(dict, entry)
-}
-
 // ── Reads ────────────────────────────────────────────────────────────────────
 
 /** Read a uint32/int32 at the iterator's cursor, or null if it isn't one. */
@@ -176,13 +126,3 @@ internal fun DBusBindings.readMessageString(symbol: String, msg: MemorySegment):
     val ptr = handle(symbol).invokeExact(msg) as MemorySegment
     return if (ptr.address() == 0L) null else ptr.reinterpret(Long.MAX_VALUE).getString(0)
 }
-
-/**
- * A decoded RGBA image ready for the `image-data` hint: tightly packed,
- * non-premultiplied, red byte first, `height` rows of `width*4` bytes.
- */
-internal class RgbaImage(
-    val width: Int,
-    val height: Int,
-    val rgba: ByteArray,
-)

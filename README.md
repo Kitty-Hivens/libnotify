@@ -31,7 +31,7 @@ notifications. Use both, or either.
 
 | Platform | Backend | Notes |
 |---|---|---|
-| Linux   | `org.freedesktop.Notifications` over D-Bus | Talks to the desktop's notification daemon directly via libdbus (Dunst, Mako, Fnott, Plasma, GNOME Shell, Xfce, Quickshell). No GLib / libnotify-C runtime dependency. Full surface: actions, urgency, inline images, replace-in-place, and `ActionInvoked` / `NotificationClosed` signals. |
+| Linux   | `org.freedesktop.Notifications` over D-Bus | Talks to the desktop's notification daemon directly via libdbus (Dunst, Mako, Fnott, Plasma, GNOME Shell, Xfce, Quickshell). No GLib / libnotify-C runtime dependency. Full surface: actions, urgency, images, replace-in-place, and `ActionInvoked` / `NotificationClosed` signals. |
 | Windows | `Windows.UI.Notifications.ToastNotification` (WinRT) | The real system toast, driven through raw WinRT activation in `combase.dll`. **Requires a registered AUMID** (an installed Start-menu shortcut, or COM server, carrying the app id) -- the shell silently drops toasts under an unregistered id. |
 | macOS   | `NSUserNotificationCenter` via the Objective-C runtime | Works from a plain `java ...` process -- no signed `.app` bundle, no entitlements. Deprecated by Apple since macOS 11 but still functional; the modern `UNUserNotificationCenter` path (which needs a bundle) is detected and planned. |
 
@@ -59,9 +59,10 @@ specifically) to permit the native calls.
 The jar ships its reachability metadata in
 `META-INF/native-image/dev.hivens/libnotify/`, which `native-image` picks up by
 itself: no flags, no hand-written configuration. Pass
-`--enable-native-access=ALL-UNNAMED` to `native-image` as well. Icon decoding on
-Linux goes through AWT and ImageIO, so a native image that posts icons pulls in
-`java.desktop` and the JDK libraries beside it.
+`--enable-native-access=ALL-UNNAMED` to `native-image` as well. The library
+decodes no images, so an image that uses it stays a single executable: no
+`java.desktop`, and none of the JDK libraries that otherwise sit beside the
+binary.
 
 On macOS a native image has to live in an `.app` bundle carrying a
 `CFBundleIdentifier`. `NSUserNotificationCenter` hands no notification center to
