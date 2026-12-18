@@ -1,5 +1,6 @@
 package dev.hivens.libnotify.linux
 
+import dev.hivens.libnotify.functionDescriptor
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
@@ -215,6 +216,14 @@ internal class DBusBindings private constructor(
         )
 
         /**
+         * The shape of every downcall this binding makes. A native image only
+         * links the foreign calls registered at build time, so the metadata
+         * shipped in the jar is generated from this (see NativeImageMetadataTest).
+         */
+        val DOWNCALL_DESCRIPTORS: List<FunctionDescriptor> =
+            LOAD_SET.map { (_, ret, args) -> functionDescriptor(ret, args) }
+
+        /**
          * Load libdbus into a fresh shared arena and bind every symbol in
          * [LOAD_SET]. Returns null if the library can't be found OR any
          * required symbol is missing -- in either case the notifier backend
@@ -232,11 +241,7 @@ internal class DBusBindings private constructor(
             val linker = Linker.nativeLinker()
             val handles = HashMap<String, MethodHandle>(LOAD_SET.size * 2)
             for ((name, ret, args) in LOAD_SET) {
-                val descriptor = if (ret == null) {
-                    FunctionDescriptor.ofVoid(*args.toTypedArray())
-                } else {
-                    FunctionDescriptor.of(ret, *args.toTypedArray())
-                }
+                val descriptor = functionDescriptor(ret, args)
                 val symbol = lookup.find(name).orElse(null) ?: run {
                     arena.close()
                     return null

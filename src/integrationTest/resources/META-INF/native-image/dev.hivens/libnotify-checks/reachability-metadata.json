@@ -1,0 +1,38 @@
+{
+  "comment": [
+    "What the native-image check programs need beyond the metadata the library jar ships:",
+    "the fake notification server's own libdbus bindings (Dbus.kt, deliberately not the",
+    "library's), the ImageIO writer that encodes the check icons, and the slf4j binding the",
+    "checks log through. Every call shape here is one of Dbus.kt's `fn(...)` declarations;",
+    "a shape it shares with the library is listed anyway, so this file can be read against",
+    "that source alone. Recorded with the native-image agent (./gradlew nativeAgentRun)."
+  ],
+  "reflection": [
+    {"type": "com.sun.imageio.plugins.jpeg.JPEGImageWriter", "jniAccessible": true, "methods": [{"name": "grabPixels", "parameterTypes": ["int"]}, {"name": "warningOccurred", "parameterTypes": ["int"]}, {"name": "warningWithMessage", "parameterTypes": ["java.lang.String"]}, {"name": "writeMetadata", "parameterTypes": []}, {"name": "writeOutputData", "parameterTypes": ["byte[]", "int", "int"]}]},
+    {"type": "org.slf4j.simple.SimpleServiceProvider"}
+  ],
+  "resources": [
+    {"glob": "META-INF/services/org.slf4j.spi.SLF4JServiceProvider"},
+    {"glob": "simplelogger.properties"}
+  ],
+  "foreign": {
+    "downcalls": [
+      {"returnType": "jint", "parameterTypes": ["void*"]},
+      {"returnType": "jint", "parameterTypes": ["void*", "jint"]},
+      {"returnType": "jint", "parameterTypes": ["void*", "jint", "void*"]},
+      {"returnType": "jint", "parameterTypes": ["void*", "jint", "void*", "void*"]},
+      {"returnType": "jint", "parameterTypes": ["void*", "void*"]},
+      {"returnType": "jint", "parameterTypes": ["void*", "void*", "jint", "void*"]},
+      {"returnType": "jint", "parameterTypes": ["void*", "void*", "void*"]},
+      {"returnType": "void", "parameterTypes": ["void*"]},
+      {"returnType": "void", "parameterTypes": ["void*", "jint"]},
+      {"returnType": "void", "parameterTypes": ["void*", "void*"]},
+      {"returnType": "void", "parameterTypes": ["void*", "void*", "void*"]},
+      {"returnType": "void*", "parameterTypes": ["void*"]},
+      {"returnType": "void*", "parameterTypes": ["void*", "void*"]},
+      {"returnType": "void*", "parameterTypes": ["void*", "void*", "jint", "void*"]},
+      {"returnType": "void*", "parameterTypes": ["void*", "void*", "void*"]},
+      {"returnType": "void*", "parameterTypes": ["void*", "void*", "void*", "void*"]}
+    ]
+  }
+}

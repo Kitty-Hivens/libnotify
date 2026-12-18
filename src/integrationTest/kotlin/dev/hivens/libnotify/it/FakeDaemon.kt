@@ -1,6 +1,5 @@
 package dev.hivens.libnotify.it
 
-import io.kotest.assertions.fail
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.util.concurrent.ConcurrentLinkedQueue

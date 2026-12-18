@@ -159,6 +159,13 @@ internal class ObjcBindings private constructor(
         )
 
         /**
+         * The shape of every downcall this binding makes. A native image only
+         * links the foreign calls registered at build time, so the metadata
+         * shipped in the jar is generated from this (see NativeImageMetadataTest).
+         */
+        val DOWNCALL_DESCRIPTORS: List<FunctionDescriptor> = LOAD_SET.map { it.third }
+
+        /**
          * Load runtime + Foundation + AppKit into a fresh shared arena and bind
          * every symbol in [LOAD_SET]. Returns null when not on macOS (`dlopen`
          * fails) or any required symbol is missing.
