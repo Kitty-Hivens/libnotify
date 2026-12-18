@@ -3,18 +3,26 @@
 All notable changes to libnotify will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [0.3.0]
 
-### Fixed
-- Windows: a toast image is named for what its bytes are instead of always
-  `.png`, and two different icons can no longer collide on one file. The cache
-  was keyed by `ByteArray.hashCode`, where a collision would have shown one
-  notification's image on another's toast.
+### Added
+- GraalVM native-image metadata in the jar, under
+  `META-INF/native-image/dev.hivens/libnotify/`: every foreign call shape the
+  three backends bind, and the upcall targets the Windows event handlers and the
+  macOS delegate are called back through. `native-image` picks it up from the
+  jar, so a native consumer configures nothing. The file is generated from the
+  code and compared with the committed one on every build, so a binding change
+  cannot leave it behind. The accompanying `native-image.properties` enables
+  `SharedArenaSupport`, without which an image cannot close the shared arena a
+  backend holds its library lookup and downcall handles in.
+- A check program per platform, built as a native image against the jar and that
+  metadata and run (`./gradlew nativeCheck`), which is what a consumer's native
+  build sees. On Linux it drives the backend against the integration suite's fake
+  notification server end to end; on Windows and macOS it posts, replaces and
+  cancels for real. CI builds and runs it on all three and records the same
+  program under the tracing agent beside it.
 
 ### Changed
-- Windows: image files are written through the same code as on Linux, so they
-  land in a directory of this process's own rather than loose in the temporary
-  directory, and are named after the SHA-256 of their contents.
 - Linux: icons are handed to the notification server as a file through the
   `image-path` hint instead of being decoded into pixels for `image-data`. The
   server decodes them, which is the same code that draws every other
@@ -29,48 +37,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   specification 1.1 used, and the file's path fills in `app_icon` when nothing
   named an icon, so a server that reads neither hint still shows something.
 - Linux: the library no longer carries an image decoder, so AWT and ImageIO are
-  gone from it. A GraalVM native image drops `java.desktop` with them: the
-  check program went from 29.7 MiB with eight JDK libraries beside it to
-  21.0 MiB as a single executable, and the shipped metadata from 64 reflection
-  entries and 8 resource entries to 4 and none.
+  gone from it. A GraalVM native image drops `java.desktop` with them: the check
+  program went from 29.7 MiB with eight JDK libraries beside it to 21.0 MiB as a
+  single executable, and the metadata the jar ships from 64 reflection entries
+  and 8 resource entries to 4 and none.
 - Linux: the ceiling on an icon's size and the scaling to 256 on its longest
   side are gone with the decoding. What a server does with a large image is its
   own policy now.
 - Linux: a notification that names an icon through `Notification.iconName` is no
-  longer overridden by `NotifierConfig.defaultIconBytes`. An image outranks a
-  name on the server, so the fallback image used to hide the name the caller
-  asked for.
+  longer overridden by `NotifierConfig.defaultIconBytes`, which closes the gap
+  0.2.0 listed. An image outranks a name on the server, so the fallback image
+  used to hide the name the caller asked for.
+- Windows: image files are written through the same code as on Linux, so they
+  land in a directory of this process's own rather than loose in the temporary
+  directory, and are named after the SHA-256 of their contents. Where they live
+  is unchanged otherwise, since only Linux has a tmpfs to prefer.
+- The Windows backend declares its WinRT call shapes in `WinRtBindings` instead
+  of building one at each call site, and every upcall stub is built through a
+  single registry. The shipped metadata is generated from those declarations,
+  and tests fail the build when a handle or a stub is bound outside them.
 
-### Added
-- GraalVM native-image metadata in the jar, under
-  `META-INF/native-image/dev.hivens/libnotify/reachability-metadata.json`: every
-  foreign call shape the three backends bind, the upcall targets the Windows
-  event handlers and the macOS delegate are called back through, and the AWT and
-  ImageIO entries the Linux backend's icon decoding needs. `native-image` picks
-  it up from the jar, so a native consumer needs no configuration of its own.
-  The jar's `native-image.properties` enables `SharedArenaSupport`, without
-  which a native image cannot close the shared arena a backend holds its library
-  lookup and downcall handles in.
-- A check program per platform, built as a native image against the jar and that
-  metadata and run (`./gradlew nativeCheck`), which is what a consumer's native
-  build sees. On Linux it drives the backend against the integration suite's fake
-  notification server, including icon decoding, scaling and the incoming signals;
-  on Windows and macOS it posts, replaces and cancels for real. CI runs it on all
-  three, and records the same program under the tracing agent beside it.
+### Fixed
+- Windows: a toast image is named for what its bytes are instead of always
+  `.png`, and two different icons can no longer collide on one file. The cache
+  was keyed by `ByteArray.hashCode`, where a collision would have shown one
+  notification's image on another's toast.
 
-### Documented
-- macOS: a GraalVM native image needs an `.app` bundle with a
+### Notes
+- Nothing in the public API changed: the committed ABI dump is identical to
+  0.2.0, so upgrading is a version bump. What changed is behaviour, and the
+  entries above say where.
+- The Linux icon route was checked against real notification servers, each on a
+  private bus with the library posting through its public API: mako 1.2 and
+  dunst 1.13.2 both drew the icon, dunst also drew an SVG one, and Quickshell
+  1.2 drew an image given by path. GNOME Shell, Plasma, Xfce and Fnott are not
+  tested here; they read the hint as specification 1.2 defines it. A server that
+  reads neither `image-path` nor a path in `app_icon` shows no icon, where it
+  used to get pixels.
+- macOS: a GraalVM native image needs an `.app` bundle carrying a
   `CFBundleIdentifier` for notifications to work at all. The notification center
   is only given to a process that has one, so a bare executable gets null from
   `Notifier.create`. On the JVM the JDK's own bundle covers this, which is why
-  it shows up only in a native build.
-
-### Changed
-- The Windows backend declares its WinRT call shapes in `WinRtBindings` instead
-  of building one at each call site, and every upcall stub on both platforms that
-  has one is built through a single registry. The generated metadata comes from
-  those declarations, and tests fail the build when a binding is added outside
-  them, so the shipped file cannot drift from the code.
+  it shows only in a native build.
+- Known gaps, each pinned by a test that fails once it closes: on Linux a NUL in
+  the title or body cuts the text off there. On Windows a character XML 1.0
+  forbids, such as a control character or a lone surrogate, makes the toast
+  payload malformed.
 
 ## [0.2.0]
 
