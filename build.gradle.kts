@@ -121,6 +121,8 @@ tasks.withType<JavaCompile>().configureEach {
 //   - Windows and macOS skip the bus suite and run PlatformSmokeIT, on CI only.
 //     A count cannot guard that, the bus-free knownGap tests always run there,
 //     so the smoke test is required by name.
+// The unit suite skips off Linux too: DBusLayoutTest needs libdbus, and
+// IconFilesTest checks POSIX permissions and the session's tmpfs.
 // Raise a limit deliberately with -PmaxSkippedTests when a gap is real.
 val hostIsLinux = osName.contains("linux")
 val onCi = providers.environmentVariable("CI").orNull == "true"
@@ -128,8 +130,9 @@ tasks.withType<Test>().configureEach {
     val integration = name == "integrationTest"
     val maxSkipped = providers.gradleProperty("maxSkippedTests").map { it.toInt() }.getOrElse(
         when {
-            // DBusLayoutTest's two tests need libdbus, so they skip elsewhere.
-            !integration -> if (hostIsLinux) 0 else 2
+            // Off Linux: DBusLayoutTest's two, plus the one or two in
+            // IconFilesTest that need POSIX permissions and XDG_RUNTIME_DIR.
+            !integration -> if (hostIsLinux) 0 else 4
             hostIsLinux -> 1
             else -> Int.MAX_VALUE
         },
