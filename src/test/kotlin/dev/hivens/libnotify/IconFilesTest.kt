@@ -124,7 +124,14 @@ class IconFilesTest {
 
             holder.destroyForcibly()
             holder.waitFor(10, TimeUnit.SECONDS) shouldBe true
-            inRuntimeDir().uriFor(icon)
+            // Windows releases a dead process's locks a while after it ends,
+            // when the system gets to it, so the next process may come too soon.
+            val deadline = System.nanoTime() + 10_000_000_000L
+            do {
+                inRuntimeDir().uriFor(icon)
+                if (!Files.exists(left)) break
+                Thread.sleep(200)
+            } while (System.nanoTime() < deadline)
             Files.exists(left) shouldBe false
         } finally {
             holder.destroyForcibly()
