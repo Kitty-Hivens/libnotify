@@ -187,6 +187,7 @@ dependencies {
     // DEBUG/INFO/WARN; nothing should fire at ERROR in normal operation
     // (failures degrade by returning null/false, not by throwing).
     api(libs.slf4j.api)
+    implementation(libs.solibfinder)
 
     testImplementation(platform("org.junit:junit-bom:${libs.versions.junit.get()}"))
     testImplementation(libs.junit.jupiter)

@@ -1,12 +1,13 @@
 package dev.hivens.libnotify.linux
 
 import dev.hivens.libnotify.functionDescriptor
+import dev.hivens.solibfinder.SoLibFinder
+import dev.hivens.solibfinder.SystemLibrary
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
 import java.lang.foreign.MemoryLayout
 import java.lang.foreign.MemorySegment
-import java.lang.foreign.SymbolLookup
 import java.lang.foreign.ValueLayout
 import java.lang.invoke.MethodHandle
 
@@ -66,8 +67,6 @@ internal class DBusBindings private constructor(
         const val DBUS_TYPE_STRUCT:      Byte = 'r'.code.toByte()  // also '(' ')'
         const val DBUS_TYPE_DICT_ENTRY:  Byte = 'e'.code.toByte()  // also '{' '}'
 
-        /** Library names -- JDK's libraryLookup tries these in order. */
-        private val LIB_CANDIDATES = listOf("dbus-1", "dbus-1.so.3", "libdbus-1.so.3")
 
         /**
          * Symbols this binding loads. Each entry: name -> (return layout or
@@ -229,12 +228,14 @@ internal class DBusBindings private constructor(
          * required symbol is missing -- in either case the notifier backend
          * degrades to "no notifications", same as a machine with no D-Bus
          * daemon.
+         *
+         * The dynamic linker finds libdbus by name on most systems. Where it
+         * does not, as on NixOS, [SoLibFinder] looks further, and logs what
+         * to set when nothing is found.
          */
         fun load(): DBusBindings? {
             val arena = Arena.ofShared()
-            val lookup = LIB_CANDIDATES.firstNotNullOfOrNull { name ->
-                runCatching { SymbolLookup.libraryLookup(name, arena) }.getOrNull()
-            } ?: run {
+            val lookup = SoLibFinder.open(SystemLibrary.DBUS, arena) ?: run {
                 arena.close()
                 return null
             }

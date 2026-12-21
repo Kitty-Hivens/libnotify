@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Fixed
+- Linux: a plain jar or a jlinked runtime on NixOS, or any JDK from nixpkgs,
+  found no libdbus and posted no notifications, as the dynamic linker there
+  knows no system library by name. libdbus is now loaded through solibfinder,
+  which also looks at `-Ddev.hivens.libdbus`, `java.library.path`,
+  `NIX_LD_LIBRARY_PATH` and the copy other processes of the session have open.
 - An icon file was written straight to its content-hash name, so two
   notifications posting the same new icon at once, or a write that failed half
   way, could leave a truncated file that every later notification with those
