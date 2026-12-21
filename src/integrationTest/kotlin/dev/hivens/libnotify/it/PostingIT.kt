@@ -251,7 +251,8 @@ internal class PostingIT : BusTest() {
         notifier.notify(Notification(title = "two", iconBytes = bytes))
         val second = server.awaitNotify().imageFile!!
         second shouldBe first
-        Files.list(first.parent).use { it.toList() } shouldHaveSize 1
+        // Besides the lock file that tells other processes this one still runs.
+        Files.list(first.parent).use { files -> files.filter { it.fileName.toString() != ".lock" }.toList() } shouldHaveSize 1
     }
 
     @Test

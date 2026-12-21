@@ -1,12 +1,17 @@
 package dev.hivens.libnotify
 
 import org.slf4j.Logger
-import java.nio.file.FileAlreadyExistsException
+import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
+import java.time.Duration
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -25,18 +30,34 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * Files are named after the SHA-256 of their contents, so posting the same icon
  * again writes nothing, two notifications with the same icon share one file,
- * and no two different icons can ever collide on one name. They live until the
- * process exits rather than until a notifier closes, because a notification
- * kept in a server's history, or in the Windows Action Center, is drawn from
- * that file again when the user opens it.
+ * and no two different icons can ever collide on one name. A file is written
+ * under another name and renamed into place, so the server never reads one half
+ * written. They live until the process exits rather than until a notifier
+ * closes, because a notification kept in a server's history, or in the Windows
+ * Action Center, is drawn from that file again when the user opens it.
+ *
+ * A process that is killed, or crashes, never gets to delete them. So each
+ * directory holds a lock on a file in it for as long as its process runs, and
+ * the directories of others whose lock can be taken are removed, since the
+ * system releases a lock when its owner dies. The PID in a directory's name
+ * keeps this process away from its own directories: on Linux, closing any
+ * channel to a lock file drops every lock the process holds on it.
  */
-internal class IconFiles(private val log: Logger) {
+internal class IconFiles(
+    private val log: Logger,
+    private val containerMarkers: List<Path> = CONTAINER_MARKERS,
+    private val clock: () -> Instant = Instant::now,
+    private val environment: (String) -> String? = System::getenv,
+) {
 
     /** Content hash to the `file://` URI of the file holding those bytes. */
     private val written = ConcurrentHashMap<String, String>()
 
     @Volatile private var directory: Path? = null
     @Volatile private var unusable = false
+
+    /** Holds the lock on [directory]'s [LOCK_FILE] while this process runs. Never closed. */
+    @Volatile private var lockChannel: FileChannel? = null
 
     /**
      * The `file://` URI of a file holding [bytes], or null when no directory
@@ -47,18 +68,24 @@ internal class IconFiles(private val log: Logger) {
         val digest = sha256(bytes)
         written[digest]?.let { return it }
         val directory = directory() ?: return null
-        return runCatching {
-            val file = directory.resolve("icon-$digest${extensionOf(bytes)}")
+        val file = directory.resolve("icon-$digest${extensionOf(bytes)}")
+        var partial: Path? = null
+        return try {
+            partial = Files.createTempFile(directory, ".icon-", ".partial")
+            Files.write(partial, bytes)
+            runCatching { Files.setPosixFilePermissions(partial, PosixFilePermissions.fromString("rw-------")) }
             try {
-                Files.write(file, bytes, StandardOpenOption.CREATE_NEW)
-                runCatching { Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------")) }
-                file.toFile().deleteOnExit()
-            } catch (_: FileAlreadyExistsException) {
-                // Another thread wrote this icon already, and the name is its content hash.
+                Files.move(partial, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (e: Exception) {
+                // Windows refuses to replace a file the shell has open. The name
+                // is the content hash, so the one there holds these bytes.
+                if (!Files.exists(file)) throw e
+                Files.deleteIfExists(partial)
             }
             file.toUri().toString().also { written[digest] = it }
-        }.getOrElse {
-            log.warn("could not write the icon file, posting without an image: {}", it.message)
+        } catch (e: Exception) {
+            partial?.let { runCatching { Files.deleteIfExists(it) } }
+            log.warn("could not write the icon file, posting without an image: {}", e.message)
             null
         }
     }
@@ -78,38 +105,131 @@ internal class IconFiles(private val log: Logger) {
     }
 
     /**
+     * Whether this process runs in a container without the host's runtime
+     * directory, where a notification server outside it gets paths to files
+     * only the container sees.
+     */
+    internal fun containerWithoutRuntimeDir(): Boolean =
+        environment("XDG_RUNTIME_DIR").isNullOrBlank() && containerMarkers.any { Files.exists(it) }
+
+    /**
      * The session's runtime directory, or null to fall back to the temporary
      * one. Only Linux has the variable, and a session there is required to set
      * it, so saying it is missing is worth a line in the log: it means icons
-     * reach the disk where they otherwise would not.
+     * reach the disk where they otherwise would not, and in a container that
+     * the server cannot read them at all.
      */
     private fun runtimeDir(): String? {
-        val value = System.getenv("XDG_RUNTIME_DIR")
+        val value = environment("XDG_RUNTIME_DIR")
         if (!value.isNullOrBlank()) return value
         if (System.getProperty("os.name", "").lowercase().contains("linux")) {
-            log.info(
-                "XDG_RUNTIME_DIR is unset, so notification icons are written under {} instead of the session's " +
-                    "tmpfs. They are deleted when this process exits.",
-                System.getProperty("java.io.tmpdir"),
-            )
+            val tmp = System.getProperty("java.io.tmpdir")
+            if (containerWithoutRuntimeDir()) {
+                log.warn(
+                    "XDG_RUNTIME_DIR is unset in this container, so notification icons are written under {}, " +
+                        "where a notification server outside it cannot read them. Share the host's XDG_RUNTIME_DIR " +
+                        "with the container and set the variable.",
+                    tmp,
+                )
+            } else {
+                log.info(
+                    "XDG_RUNTIME_DIR is unset, so notification icons are written under {} instead of the session's " +
+                        "tmpfs. They are deleted when this process exits.",
+                    tmp,
+                )
+            }
         }
         return null
     }
 
     private fun createDirectory(parent: Path): Path {
+        val prefix = "$PREFIX${ProcessHandle.current().pid()}-"
         // Windows has no POSIX permissions, and createTempDirectory refuses the
         // attribute there rather than ignoring it.
-        val created = runCatching { Files.createTempDirectory(parent, PREFIX, ownerOnlyDirectory) }
-            .getOrElse { Files.createTempDirectory(parent, PREFIX) }
-        created.toFile().deleteOnExit()
+        val created = runCatching { Files.createTempDirectory(parent, prefix, ownerOnlyDirectory) }
+            .getOrElse { Files.createTempDirectory(parent, prefix) }
+        // One hook for the directory and whatever is in it at exit, where a
+        // deleteOnExit per file would keep every icon's path until then.
+        Runtime.getRuntime().addShutdownHook(Thread({ deleteTree(created) }, "libnotify-icon-files"))
+        // Without the lock the icons still work. Where the filesystem refuses
+        // locks, the others cannot take this one either and leave it alone.
+        runCatching {
+            val channel = FileChannel.open(created.resolve(LOCK_FILE), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+            channel.lock()
+            lockChannel = channel
+            removeAbandoned(parent)
+        }.onFailure { log.debug("could not lock {}, icons left by dead processes stay", created, it) }
         return created
+    }
+
+    /**
+     * Delete the directories under [parent] whose process is gone. Best effort:
+     * one that cannot be read or deleted is left as it is.
+     */
+    private fun removeAbandoned(parent: Path) {
+        val ownPrefix = "$PREFIX${ProcessHandle.current().pid()}-"
+        val candidates = runCatching {
+            Files.newDirectoryStream(parent, "$PREFIX*").use { stream -> stream.toList() }
+        }.getOrDefault(emptyList())
+        for (dir in candidates) {
+            // This process's own, or another process's with the same PID in
+            // another namespace, which is only left behind.
+            if (dir.fileName.toString().startsWith(ownPrefix)) continue
+            if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) continue
+            if (isAbandoned(dir)) {
+                deleteTree(dir)
+                log.debug("removed notification icons left by a process that is gone: {}", dir)
+            }
+        }
+    }
+
+    /**
+     * Whether nobody holds the lock in [dir]. A directory younger than
+     * [UNLOCKED_GRACE] never counts, as its process may have made the lock
+     * file and not locked it yet.
+     */
+    private fun isAbandoned(dir: Path): Boolean {
+        val lockFile = dir.resolve(LOCK_FILE)
+        val made = runCatching { Files.getLastModifiedTime(dir, LinkOption.NOFOLLOW_LINKS).toInstant() }.getOrNull()
+            ?: return false
+        val lockMade = runCatching { Files.getLastModifiedTime(lockFile, LinkOption.NOFOLLOW_LINKS).toInstant() }.getOrNull()
+        val newest = if (lockMade != null && lockMade > made) lockMade else made
+        if (Duration.between(newest, clock()) < UNLOCKED_GRACE) return false
+        if (lockMade == null) return true
+        return runCatching {
+            FileChannel.open(lockFile, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { channel ->
+                val lock = try {
+                    channel.tryLock()
+                } catch (_: OverlappingFileLockException) {
+                    null
+                }
+                lock?.release()
+                lock != null
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun deleteTree(dir: Path) {
+        runCatching {
+            Files.newDirectoryStream(dir).use { stream -> stream.forEach { runCatching { Files.delete(it) } } }
+            Files.delete(dir)
+        }
     }
 
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-    private companion object {
+    internal companion object {
         private const val PREFIX = "libnotify-icons-"
+
+        /** What podman and docker put in every container they start. */
+        private val CONTAINER_MARKERS = listOf(Path.of("/run/.containerenv"), Path.of("/.dockerenv"))
+
+        /** The file whose lock tells that the process owning a directory still runs. */
+        internal const val LOCK_FILE = ".lock"
+
+        /** How old a directory has to be before another process may take it for abandoned. */
+        private val UNLOCKED_GRACE: Duration = Duration.ofMinutes(1)
 
         private val ownerOnlyDirectory =
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
