@@ -55,7 +55,7 @@ nixpkgs, it takes the copy the desktop already has open. When that finds
 nothing, the log says so. Then pass the path,
 `-Ddev.hivens.libdbus=/nix/store/...-dbus-<version>-lib/lib/libdbus-1.so.3`,
 or the directory in `java.library.path`. On the module path, grant native
-access to `dev.hivens.solibfinder` too.
+access to `solibfinder` too, the automatic module name of its jar.
 
 Requires JDK 22+ (Project Panama). Caller must pass
 `--enable-native-access=ALL-UNNAMED` (or grant the library's module
