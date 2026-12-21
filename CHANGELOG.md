@@ -3,6 +3,22 @@
 All notable changes to libnotify will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Fixed
+- An icon file was written straight to its content-hash name, so two
+  notifications posting the same new icon at once, or a write that failed half
+  way, could leave a truncated file that every later notification with those
+  bytes reused. It is now written under another name and renamed into place.
+- A process that was killed or crashed left its icon directory behind until
+  the session ended. Each directory now holds a lock while its process runs,
+  and the next libnotify process removes the directories whose lock it can
+  take.
+- In a container started without the host's `XDG_RUNTIME_DIR`, icons went to
+  the container's own temporary directory, where a notification server outside
+  it cannot read them, and only a line at INFO said where they went. That line
+  is now a warning that says how to share the directory.
+
 ## [0.3.0]
 
 ### Added

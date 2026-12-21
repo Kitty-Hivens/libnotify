@@ -10,7 +10,11 @@ import org.slf4j.LoggerFactory
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFilePermissions
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+import org.junit.jupiter.api.io.TempDir
 
 /**
  * The file an icon becomes, which both the freedesktop and the Windows backend
@@ -35,7 +39,9 @@ class IconFilesTest {
         val first = fileFor(png)
         fileFor(png) shouldBe first
         first.fileName.toString() shouldEndWith ".png"
-        Files.list(first.parent).use { it.toList() }.size shouldBe 1
+        // Written under another name and renamed, and nothing of that is left.
+        Files.list(first.parent).use { files -> files.map { it.fileName.toString() }.filter { it != IconFiles.LOCK_FILE }.toList() } shouldBe
+            listOf(first.fileName.toString())
     }
 
     @Test
@@ -78,5 +84,78 @@ class IconFilesTest {
         if (runtimeDir.isNullOrBlank()) return
         fileFor(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 3))
             .startsWith(Path.of(runtimeDir)) shouldBe true
+    }
+
+    @TempDir
+    lateinit var runtimeDir: Path
+
+    /** What the clock of [inRuntimeDir] reads. */
+    private var now: Instant = Instant.now()
+
+    private fun inRuntimeDir(): IconFiles =
+        IconFiles(LoggerFactory.getLogger("libnotify.test"), clock = { now }) { if (it == "XDG_RUNTIME_DIR") runtimeDir.toString() else null }
+
+    /** A directory another process left, with a lock file nobody holds, made [ageSeconds] ago. */
+    private fun leftBehind(name: String, ageSeconds: Long): Path {
+        val dir = Files.createDirectory(runtimeDir.resolve(name))
+        Files.write(dir.resolve("icon-x.png"), byteArrayOf(1))
+        val made = FileTime.from(Instant.now().minusSeconds(ageSeconds))
+        Files.setLastModifiedTime(Files.createFile(dir.resolve(IconFiles.LOCK_FILE)), made)
+        Files.setLastModifiedTime(dir, made)
+        return dir
+    }
+
+    private val icon = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 5)
+
+    @Test
+    fun `a directory left by a process that is gone is removed, one whose process runs is not`() {
+        // A process killed outright never runs its shutdown hooks.
+        val holder = ProcessBuilder(
+            Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+            "-cp", System.getProperty("java.class.path"), "dev.hivens.libnotify.IconFilesHolderKt", runtimeDir.toString(),
+        ).redirectErrorStream(true).start()
+        try {
+            val left = Path.of(URI.create(holder.inputStream.bufferedReader().readLine() ?: error("the holder printed nothing"))).parent
+            // Past the grace a young directory gets, so only the lock decides.
+            now = Instant.now().plusSeconds(120)
+
+            inRuntimeDir().uriFor(icon)
+            Files.exists(left) shouldBe true
+
+            holder.destroyForcibly()
+            holder.waitFor(10, TimeUnit.SECONDS) shouldBe true
+            inRuntimeDir().uriFor(icon)
+            Files.exists(left) shouldBe false
+        } finally {
+            holder.destroyForcibly()
+        }
+    }
+
+    @Test
+    fun `a directory is only taken for abandoned once it is older than a moment`() {
+        val starting = leftBehind("libnotify-icons-1-starting", ageSeconds = 0)
+        val old = leftBehind("libnotify-icons-2-old", ageSeconds = 3_600)
+        inRuntimeDir().uriFor(icon)
+        Files.exists(starting) shouldBe true
+        Files.exists(old) shouldBe false
+    }
+
+    @Test
+    fun `this process's own directories are never taken for abandoned`() {
+        // Testing their lock would close a channel to it and drop this process's lock.
+        val own = leftBehind("libnotify-icons-${ProcessHandle.current().pid()}-other", ageSeconds = 3_600)
+        now = Instant.now().plusSeconds(120)
+        inRuntimeDir().uriFor(icon)
+        Files.exists(own) shouldBe true
+    }
+
+    @Test
+    fun `a container without the host's runtime directory is recognised, one that shares it is not`() {
+        val marker = Files.createFile(runtimeDir.resolve(".containerenv"))
+        val log = LoggerFactory.getLogger("libnotify.test")
+        IconFiles(log, listOf(marker)) { null }.containerWithoutRuntimeDir() shouldBe true
+        IconFiles(log, listOf(marker)) { if (it == "XDG_RUNTIME_DIR") runtimeDir.toString() else null }
+            .containerWithoutRuntimeDir() shouldBe false
+        IconFiles(log, listOf(runtimeDir.resolve("absent"))) { null }.containerWithoutRuntimeDir() shouldBe false
     }
 }
