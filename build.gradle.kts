@@ -1,6 +1,8 @@
 @file:OptIn(ExperimentalAbiValidation::class)
 
+import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
 import java.util.UUID
 
@@ -98,6 +100,13 @@ kotlin {
         allWarningsAsErrors.set(true)
     }
     explicitApi()
+    // Kotlin 2.5's unused return value checker stays on for the published
+    // code, where a dropped answer is a defect somebody else gets to find, and
+    // is off for the tests, which call a thing to see that it does not throw
+    // and have no use for what it returned. The main code says ignoringFailure
+    // where it means to drop a failure.
+    @OptIn(ExperimentalKotlinGradlePluginApi::class)
+    returnValueCheckerModeForTests.set(ReturnValueCheckerMode.Disabled)
     // The public API as a committed text dump (api/). check fails when the
     // compiled API drifts from it, so every API change shows up in review as a
     // diff of that file. Accept a deliberate change with updateKotlinAbi.
