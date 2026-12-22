@@ -2,6 +2,7 @@ package dev.hivens.libnotify.windows
 
 import dev.hivens.libnotify.UpcallTarget
 import dev.hivens.libnotify.functionDescriptor
+import dev.hivens.libnotify.ignoringFailure
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
@@ -80,7 +81,7 @@ internal class WinRtBindings private constructor(
     }
 
     fun deleteHString(h: MemorySegment) {
-        if (h.address() != 0L) runCatching { handle("WindowsDeleteString").invokeExact(h) as Int }
+        if (h.address() != 0L) ignoringFailure { handle("WindowsDeleteString").invokeExact(h) as Int }
     }
 
     /** Read an HSTRING back into a JVM string. */
@@ -127,7 +128,7 @@ internal class WinRtBindings private constructor(
     /** `IUnknown::Release`. Safe on NULL. */
     fun release(iface: MemorySegment) {
         if (iface.address() == 0L) return
-        runCatching {
+        ignoringFailure {
             downcall(vtableFn(iface, IDX_RELEASE), COM_NO_ARGS).invokeExact(iface) as Int
         }
     }

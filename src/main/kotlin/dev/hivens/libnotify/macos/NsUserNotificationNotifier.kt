@@ -13,7 +13,7 @@ import dev.hivens.libnotify.NotifierCapabilities
 import dev.hivens.libnotify.NotifierConfig
 import dev.hivens.libnotify.Subscription
 import dev.hivens.libnotify.UpcallTarget
-import org.slf4j.LoggerFactory
+import dev.hivens.libnotify.ignoringFailure
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.MemorySegment
@@ -21,6 +21,7 @@ import java.lang.foreign.ValueLayout
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import org.slf4j.LoggerFactory
 
 /**
  * macOS notification backend on `NSUserNotificationCenter` via the Objective-C
@@ -125,7 +126,7 @@ internal class NsUserNotificationNotifier private constructor(
         if (Thread.currentThread() !== eventThread) eventThread.join(1_000)
         synchronized(this) {
             for (note in delivered.values) {
-                runCatching { bindings.handle("objc_release").invokeExact(note) as Unit }
+                ignoringFailure { bindings.handle("objc_release").invokeExact(note) as Unit }
             }
             delivered.clear()
             firstActionId.clear()
@@ -160,7 +161,7 @@ internal class NsUserNotificationNotifier private constructor(
             // We own the +1 from alloc/init; keep it for cancel/replace.
             delivered.put(publicId, note)?.let { old ->
                 if (old.address() != note.address()) {
-                    runCatching { bindings.handle("objc_release").invokeExact(old) as Unit }
+                    ignoringFailure { bindings.handle("objc_release").invokeExact(old) as Unit }
                 }
             }
             handles.handle(publicId)
@@ -221,7 +222,7 @@ internal class NsUserNotificationNotifier private constructor(
         autoreleasepool {
             voidId(center, "removeDeliveredNotification:", note)
         }
-        runCatching { bindings.handle("objc_release").invokeExact(note) as Unit }
+        ignoringFailure { bindings.handle("objc_release").invokeExact(note) as Unit }
         return true
     }
 
@@ -277,7 +278,7 @@ internal class NsUserNotificationNotifier private constructor(
         try {
             return block()
         } finally {
-            runCatching { bindings.handle("objc_autoreleasePoolPop").invokeExact(pool) as Unit }
+            ignoringFailure { bindings.handle("objc_autoreleasePoolPop").invokeExact(pool) as Unit }
         }
     }
 
@@ -418,7 +419,7 @@ internal class NsUserNotificationNotifier private constructor(
                 }
                 REGISTRY.add(instance)
                 if (delegateInstance.address() != 0L) {
-                    runCatching {
+                    ignoringFailure {
                         bindings.handle("objc_msgSend_void_id")
                             .invokeExact(center, bindings.sel("setDelegate:"), delegateInstance) as Unit
                     }
@@ -432,12 +433,12 @@ internal class NsUserNotificationNotifier private constructor(
                 // Only when none is left: closing one notifier must not silence the others.
                 if (REGISTRY.isNotEmpty()) return
                 val restore = previousDelegate
-                runCatching {
+                ignoringFailure {
                     bindings.handle("objc_msgSend_void_id")
                         .invokeExact(center, bindings.sel("setDelegate:"), restore) as Unit
                 }
                 if (restore.address() != 0L) {
-                    runCatching { bindings.handle("objc_release").invokeExact(restore) as Unit }
+                    ignoringFailure { bindings.handle("objc_release").invokeExact(restore) as Unit }
                     previousDelegate = MemorySegment.NULL
                 }
             }

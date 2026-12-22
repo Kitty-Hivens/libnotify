@@ -78,7 +78,7 @@ internal class IconFiles(
         return try {
             partial = Files.createTempFile(directory, ".icon-", ".partial")
             Files.write(partial, bytes)
-            runCatching { Files.setPosixFilePermissions(partial, PosixFilePermissions.fromString("rw-------")) }
+            ignoringFailure { Files.setPosixFilePermissions(partial, PosixFilePermissions.fromString("rw-------")) }
             try {
                 Files.move(partial, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (e: Exception) {
@@ -89,7 +89,7 @@ internal class IconFiles(
             }
             file.toUri().toString().also { written[digest] = it }
         } catch (e: Exception) {
-            partial?.let { runCatching { Files.deleteIfExists(it) } }
+            partial?.let { ignoringFailure { Files.deleteIfExists(it) } }
             log.warn("could not write the icon file, posting without an image: {}", e.message)
             null
         }
@@ -160,7 +160,7 @@ internal class IconFiles(
         // One hook for the directory and whatever is in it at exit, where a
         // deleteOnExit per file would keep every icon's path until then. It
         // fails only when the JVM is already shutting down.
-        runCatching { Runtime.getRuntime().addShutdownHook(Thread({ deleteTree(created) }, "libnotify-icon-files")) }
+        ignoringFailure { Runtime.getRuntime().addShutdownHook(Thread({ deleteTree(created) }, "libnotify-icon-files")) }
         // Without the lock the icons still work. Where the filesystem refuses
         // locks, the others cannot take this one either and leave it alone.
         runCatching {
@@ -172,7 +172,7 @@ internal class IconFiles(
                 channel.close()
                 error("the lock is held already")
             }
-            lockChannel?.let { old -> runCatching { old.close() } }
+            lockChannel?.let { old -> ignoringFailure { old.close() } }
             lockChannel = channel
             removeAbandoned(parent)
         }.onFailure {
@@ -231,8 +231,8 @@ internal class IconFiles(
     }
 
     private fun deleteTree(dir: Path) {
-        runCatching {
-            Files.newDirectoryStream(dir).use { stream -> stream.forEach { runCatching { Files.delete(it) } } }
+        ignoringFailure {
+            Files.newDirectoryStream(dir).use { stream -> stream.forEach { ignoringFailure { Files.delete(it) } } }
             Files.delete(dir)
         }
     }

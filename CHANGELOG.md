@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- The Kotlin standard library dependency is 2.5.0, and the library is compiled
+  with Kotlin 2.5, whose metadata compilers before 2.4 do not read. Cleanup
+  that drops a failure on purpose now says so through one helper instead of a
+  `runCatching` whose result is thrown away, which Kotlin 2.5 reports as a
+  possibly forgotten answer.
+
 ### Fixed
 - Linux: a plain jar or a jlinked runtime on NixOS, or any JDK from nixpkgs,
   found no libdbus and posted no notifications, as the dynamic linker there
