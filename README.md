@@ -29,11 +29,11 @@ notifications. Use both, or either.
 <details>
   <summary>Platform backends</summary>
 
-| Platform | Backend | Notes |
-|---|---|---|
-| Linux   | `org.freedesktop.Notifications` over D-Bus | Talks to the desktop's notification daemon directly via libdbus (Dunst, Mako, Fnott, Plasma, GNOME Shell, Xfce, Quickshell). No GLib / libnotify-C runtime dependency. Full surface: actions, urgency, images, replace-in-place, and `ActionInvoked` / `NotificationClosed` signals. |
-| Windows | `Windows.UI.Notifications.ToastNotification` (WinRT) | The real system toast, driven through raw WinRT activation in `combase.dll`. **Requires a registered AUMID** (an installed Start-menu shortcut, or COM server, carrying the app id) -- the shell silently drops toasts under an unregistered id. |
-| macOS   | `NSUserNotificationCenter` via the Objective-C runtime | Works from a plain `java ...` process -- no signed `.app` bundle, no entitlements. Deprecated by Apple since macOS 11 but still functional; the modern `UNUserNotificationCenter` path (which needs a bundle) is detected and planned. |
+| Platform | Backend                                                | Notes                                                                                                                                                                                                                                                                                |
+|----------|--------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Linux    | `org.freedesktop.Notifications` over D-Bus             | Talks to the desktop's notification daemon directly via libdbus (Dunst, Mako, Fnott, Plasma, GNOME Shell, Xfce, Quickshell). No GLib / libnotify-C runtime dependency. Full surface: actions, urgency, images, replace-in-place, and `ActionInvoked` / `NotificationClosed` signals. |
+| Windows  | `Windows.UI.Notifications.ToastNotification` (WinRT)   | The real system toast, driven through raw WinRT activation in `combase.dll`. **Requires a registered AUMID** (an installed Start-menu shortcut, or COM server, carrying the app id) -- the shell silently drops toasts under an unregistered id.                                     |
+| macOS    | `NSUserNotificationCenter` via the Objective-C runtime | Works from a plain `java ...` process -- no signed `.app` bundle, no entitlements. Deprecated by Apple since macOS 11 but still functional; the modern `UNUserNotificationCenter` path (which needs a bundle) is detected and planned.                                               |
 
 Each backend lives in its own package so consumers can audit / patch the one
 that affects them without grokking the others.
