@@ -1,5 +1,6 @@
 package dev.hivens.libnotify
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldEndWith
@@ -8,8 +9,11 @@ import org.junit.jupiter.api.condition.EnabledOnOs
 import org.junit.jupiter.api.condition.OS
 import org.slf4j.LoggerFactory
 import java.net.URI
+import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFilePermissions
 import java.time.Instant
@@ -150,10 +154,42 @@ class IconFilesTest {
     @Test
     fun `this process's own directories are never taken for abandoned`() {
         // Testing their lock would close a channel to it and drop this process's lock.
-        val own = leftBehind("libnotify-icons-${ProcessHandle.current().pid()}-other", ageSeconds = 3_600)
+        val own = leftBehind("libnotify-icons-${IconFiles.identity}-other", ageSeconds = 3_600)
         now = Instant.now().plusSeconds(120)
         inRuntimeDir().uriFor(icon)
         Files.exists(own) shouldBe true
+    }
+
+    @Test
+    fun `another process with the same PID is not taken for this one`() {
+        // Every instance of a Flatpak app runs as the same PID in a namespace of its own.
+        val same = leftBehind("libnotify-icons-${ProcessHandle.current().pid()}-1-other", ageSeconds = 3_600)
+        now = Instant.now().plusSeconds(120)
+        inRuntimeDir().uriFor(icon)
+        Files.exists(same) shouldBe false
+    }
+
+    @Test
+    fun `the directory is locked even when the first icon comes from an interrupted thread`() {
+        Thread.currentThread().interrupt()
+        val dir = try {
+            Path.of(URI.create(inRuntimeDir().uriFor(icon) ?: error("no file was written"))).parent
+        } finally {
+            Thread.interrupted()
+        }
+        // This process holds it, so a second lock from the same JVM overlaps.
+        FileChannel.open(dir.resolve(IconFiles.LOCK_FILE), StandardOpenOption.WRITE).use { channel ->
+            shouldThrow<OverlappingFileLockException> { channel.tryLock() }
+        }
+    }
+
+    @Test
+    fun `a file cleaned up behind its back is written again`() {
+        val icons = inRuntimeDir()
+        val file = Path.of(URI.create(icons.uriFor(icon) ?: error("no file was written")))
+        Files.delete(file)
+        icons.uriFor(icon) shouldBe file.toUri().toString()
+        Files.exists(file) shouldBe true
     }
 
     @Test

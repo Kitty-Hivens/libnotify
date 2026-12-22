@@ -67,7 +67,6 @@ internal class DBusBindings private constructor(
         const val DBUS_TYPE_STRUCT:      Byte = 'r'.code.toByte()  // also '(' ')'
         const val DBUS_TYPE_DICT_ENTRY:  Byte = 'e'.code.toByte()  // also '{' '}'
 
-
         /**
          * Symbols this binding loads. Each entry: name -> (return layout or
          * null for void, arg layouts...). Expand the set when adding new D-Bus
