@@ -16,10 +16,11 @@ import dev.hivens.libnotify.NotifierConfig
 import dev.hivens.libnotify.Subscription
 import dev.hivens.libnotify.Timeout
 import dev.hivens.libnotify.Urgency
-import org.slf4j.LoggerFactory
+import dev.hivens.libnotify.ignoringFailure
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.util.concurrent.atomic.AtomicBoolean
+import org.slf4j.LoggerFactory
 
 /**
  * Linux notification backend -- `org.freedesktop.Notifications` over the D-Bus
@@ -181,7 +182,7 @@ internal class FreedesktopNotifier private constructor(
                         } catch (t: Throwable) {
                             log.warn("signal dispatch threw, dropping message: {}", t.message)
                         } finally {
-                            runCatching { unref.invokeExact(msg) as Unit }
+                            ignoringFailure { unref.invokeExact(msg) as Unit }
                         }
                     }
                 } catch (t: Throwable) {
@@ -205,7 +206,7 @@ internal class FreedesktopNotifier private constructor(
         closeConnection(bindings, connection)
         // The shared arena holds the library lookup and downcall handles. This
         // client backend uses no upcall stubs, so nothing outlives it.
-        runCatching { bindings.arena.close() }
+        ignoringFailure { bindings.arena.close() }
     }
 
     /**
@@ -311,7 +312,7 @@ internal class FreedesktopNotifier private constructor(
                 offeredActions[ref] = n.actions.mapTo(HashSet()) { it.id }
                 return handles.handle(publicId)
             } finally {
-                runCatching { bindings.handle("dbus_message_unref").invokeExact(msg) as Unit }
+                ignoringFailure { bindings.handle("dbus_message_unref").invokeExact(msg) as Unit }
             }
         }
     }
@@ -342,14 +343,14 @@ internal class FreedesktopNotifier private constructor(
                 // only when the backend accepted it.
                 val delivered = reply.address() != 0L
                 if (delivered) {
-                    runCatching { bindings.handle("dbus_message_unref").invokeExact(reply) as Unit }
+                    ignoringFailure { bindings.handle("dbus_message_unref").invokeExact(reply) as Unit }
                 } else {
                     log.warn("CloseNotification got no reply (server absent or slow)")
                 }
                 freeErrorIfSet(error)
                 if (!delivered) return false
             } finally {
-                runCatching { bindings.handle("dbus_message_unref").invokeExact(msg) as Unit }
+                ignoringFailure { bindings.handle("dbus_message_unref").invokeExact(msg) as Unit }
             }
         }
         // The server also sends NotificationClosed, but the pump reads it only
@@ -382,7 +383,7 @@ internal class FreedesktopNotifier private constructor(
             val id = bindings.readUint32(call, rIter) ?: return null
             return id to sender
         } finally {
-            runCatching { bindings.handle("dbus_message_unref").invokeExact(reply) as Unit }
+            ignoringFailure { bindings.handle("dbus_message_unref").invokeExact(reply) as Unit }
         }
     }
 
@@ -417,10 +418,10 @@ internal class FreedesktopNotifier private constructor(
                 if ((bindings.handle("dbus_message_iter_init").invokeExact(reply, rIter) as Int) == 0) return null
                 return bindings.readString(call, rIter)
             } finally {
-                runCatching { bindings.handle("dbus_message_unref").invokeExact(reply) as Unit }
+                ignoringFailure { bindings.handle("dbus_message_unref").invokeExact(reply) as Unit }
             }
         } finally {
-            runCatching { bindings.handle("dbus_message_unref").invokeExact(msg) as Unit }
+            ignoringFailure { bindings.handle("dbus_message_unref").invokeExact(msg) as Unit }
         }
     }
 
@@ -481,7 +482,7 @@ internal class FreedesktopNotifier private constructor(
 
     private fun freeErrorIfSet(error: MemorySegment) {
         if ((bindings.handle("dbus_error_is_set").invokeExact(error) as Int) != 0) {
-            runCatching { bindings.handle("dbus_error_free").invokeExact(error) as Unit }
+            ignoringFailure { bindings.handle("dbus_error_free").invokeExact(error) as Unit }
         }
     }
 
@@ -563,7 +564,7 @@ internal class FreedesktopNotifier private constructor(
                 // arena holding the library lookup and every downcall handle has
                 // no other owner. Release it here or a machine with no session
                 // bus leaks it for the process lifetime.
-                runCatching { bindings.arena.close() }
+                ignoringFailure { bindings.arena.close() }
                 return null
             }
             // From here to the constructor, a throw would strand both the
@@ -584,7 +585,7 @@ internal class FreedesktopNotifier private constructor(
             } catch (t: Throwable) {
                 log.info("notifier setup failed after connecting: {}", t.message)
                 closeConnection(bindings, conn)
-                runCatching { bindings.arena.close() }
+                ignoringFailure { bindings.arena.close() }
                 null
             }
         }
@@ -668,7 +669,7 @@ internal class FreedesktopNotifier private constructor(
                     .invokeExact(conn, msg, timeoutMs, error) as MemorySegment
                 if (reply.address() == 0L) {
                     if ((bindings.handle("dbus_error_is_set").invokeExact(error) as Int) != 0) {
-                        runCatching { bindings.handle("dbus_error_free").invokeExact(error) as Unit }
+                        ignoringFailure { bindings.handle("dbus_error_free").invokeExact(error) as Unit }
                     }
                     return null
                 }
@@ -694,16 +695,16 @@ internal class FreedesktopNotifier private constructor(
                     }
                     return caps to sender
                 } finally {
-                    runCatching { bindings.handle("dbus_message_unref").invokeExact(reply) as Unit }
+                    ignoringFailure { bindings.handle("dbus_message_unref").invokeExact(reply) as Unit }
                 }
             } finally {
-                runCatching { bindings.handle("dbus_message_unref").invokeExact(msg) as Unit }
+                ignoringFailure { bindings.handle("dbus_message_unref").invokeExact(msg) as Unit }
             }
         }
 
         private fun freeErrorIfSet(bindings: DBusBindings, error: MemorySegment) {
             if ((bindings.handle("dbus_error_is_set").invokeExact(error) as Int) != 0) {
-                runCatching { bindings.handle("dbus_error_free").invokeExact(error) as Unit }
+                ignoringFailure { bindings.handle("dbus_error_free").invokeExact(error) as Unit }
             }
         }
 

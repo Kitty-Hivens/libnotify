@@ -15,7 +15,7 @@ import dev.hivens.libnotify.NotifierCapabilities
 import dev.hivens.libnotify.NotifierConfig
 import dev.hivens.libnotify.Subscription
 import dev.hivens.libnotify.UpcallTarget
-import org.slf4j.LoggerFactory
+import dev.hivens.libnotify.ignoringFailure
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import org.slf4j.LoggerFactory
 
 /**
  * Windows notification backend on `Windows.UI.Notifications.ToastNotification`
@@ -132,7 +133,7 @@ internal class ToastNotifier private constructor(
         try {
             // RPC_E_CHANGED_MODE (0x80010106) means COM was already initialised
             // on this thread with a different model -- harmless, WinRT is usable.
-            runCatching { bindings.handle("RoInitialize").invokeExact(WinRtBindings.RO_INIT_MULTITHREADED) as Int }
+            ignoringFailure { bindings.handle("RoInitialize").invokeExact(WinRtBindings.RO_INIT_MULTITHREADED) as Int }
             if (!buildNotifierAndFactory()) {
                 creationOk = false
                 readyLatch.countDown()
@@ -192,7 +193,7 @@ internal class ToastNotifier private constructor(
         bindings.release(factory)
         notifier = MemorySegment.NULL
         factory = MemorySegment.NULL
-        runCatching { bindings.handle("RoUninitialize").invokeExact() as Unit }
+        ignoringFailure { bindings.handle("RoUninitialize").invokeExact() as Unit }
         OWNER.entries.removeIf { it.value === this }
     }
 
